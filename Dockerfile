@@ -14,6 +14,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY bot.py .
+COPY player ./player
 
 USER 10001:10001
 CMD ["python", "bot.py"]

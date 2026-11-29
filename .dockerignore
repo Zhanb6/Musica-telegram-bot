@@ -2,3 +2,7 @@
 !Dockerfile
 !bot.py
 !requirements.txt
+!player/
+!player/**
+**/__pycache__/
+**/*.pyc

@@ -291,6 +291,23 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(commands[0].command, "menu")
         self.assertIn("findout", [command.command for command in commands])
 
+    async def test_player_button_optional_https_and_private_only(self):
+        for value in ("", "http://player.test", "https://user:password@player.test"):
+            with self.subTest(url=value), patch.dict(bot.os.environ, {"TELEGA_PLAYER_URL": value}):
+                self.assertFalse(any(button.web_app for row in bot.navigation_keyboard().keyboard for button in row))
+        with patch.dict(bot.os.environ, {"TELEGA_PLAYER_URL": "https://player.test/"}):
+            markup = bot.navigation_keyboard()
+            self.assertEqual(markup.keyboard[-1][0].web_app.url, "https://player.test")
+            update = self.navigation_update("/player")
+            await bot.player_command(update, self.context)
+            self.assertEqual(update.effective_message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].web_app.url,
+                             "https://player.test")
+            update.effective_chat.type = "supergroup"
+            await bot.navigation_prompt(update, self.context, "Меню", "main")
+            self.assertFalse(any(button.web_app for row in update.effective_message.reply_text.await_args.kwargs["reply_markup"].keyboard for button in row))
+            await bot.player_command(update, self.context)
+            self.assertIn("личном чате", update.effective_message.reply_text.await_args.args[0])
+
     async def test_navigation_replaces_old_prompts_and_deletes_button_taps_before_search(self):
         def update(text, incoming, reply):
             result = self.navigation_update(text)
@@ -474,7 +491,8 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
                             message.update(message_thread_id=topic, is_topic_message=True)
                         update = Update.de_json({"update_id": incoming, "message": message}, sdk_bot)
                         start = len(request.calls)
-                        with patch.object(bot, "topic_library_groups", return_value=[("Artist", [{"title": "Song"}])]):
+                        with patch.object(bot, "topic_library_groups", return_value=[("Artist", [{"title": "Song"}])]), \
+                             patch.dict(bot.os.environ, {"TELEGA_PLAYER_URL": "https://player.test"}):
                             await bot.receive_text(update, self.context)
                         calls = request.calls[start:]
                         sends = [(i, payload) for i, (endpoint, payload) in enumerate(calls) if endpoint == "sendMessage"]

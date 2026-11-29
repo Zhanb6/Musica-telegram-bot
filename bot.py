@@ -22,7 +22,7 @@ from uuid import uuid4
 
 from dotenv import load_dotenv
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError, TIT2, TPE1
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, Update, WebAppInfo
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telethon import TelegramClient, events, types
@@ -35,7 +35,7 @@ LOG = logging.getLogger(__name__)
 HISTORY_DB = Path(os.getenv("TELEGA_DB_PATH") or Path(__file__).with_name("downloads.sqlite3"))
 MAX_FILE_BYTES = 50_000_000  # Telegram Bot API upload limit
 MAX_BATCH = 10
-NAVIGATION_BUTTONS = {"🏠 Главное меню", "✖️ Отмена", "🎵 Скачать музыку", "◀️ Назад", "🔗 По ссылке", "🔎 Найти песню", "🎵 Моя музыка"}
+NAVIGATION_BUTTONS = {"🏠 Главное меню", "✖️ Отмена", "🎵 Скачать музыку", "◀️ Назад", "🔗 По ссылке", "🔎 Найти песню", "🎵 Моя музыка", "🎧 Мой плеер"}
 SEARCH_RESULT_LIMIT = 10
 SEARCH_UI_TIMEOUT = 120
 PLAYLIST_LIMIT = 30
@@ -1425,9 +1425,34 @@ def download_media(
     return file_path, artist, title, cover
 
 
-def navigation_keyboard(screen: str = "main") -> ReplyKeyboardMarkup:
+def player_url() -> str | None:
+    from player.auth import public_origin
+    value = os.getenv("TELEGA_PLAYER_URL", "").strip()
+    try:
+        return public_origin(value) if value else None
+    except ValueError:
+        return None
+
+
+async def player_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_chat.type != "private":
+        await update.effective_message.reply_text("Откройте плеер в личном чате с ботом.", do_quote=False)
+        return
+    url = player_url()
+    if not url:
+        await update.effective_message.reply_text("Плеер пока не настроен.", do_quote=False)
+        return
+    await update.effective_message.reply_text(
+        "Ваша MP3-библиотека и время прослушивания:", do_quote=False,
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🎧 Открыть плеер", web_app=WebAppInfo(url=url))]]),
+    )
+
+
+def navigation_keyboard(screen: str = "main", *, allow_web_app: bool = True) -> ReplyKeyboardMarkup:
     if screen == "main":
         rows = [["🎵 Скачать музыку"], ["🎵 Моя музыка"]]
+        if allow_web_app and (url := player_url()):
+            rows.append([KeyboardButton("🎧 Мой плеер", web_app=WebAppInfo(url=url))])
     elif screen == "download":
         rows = [["🔗 По ссылке", "🔎 Найти песню"], ["🎵 Моя музыка"], ["◀️ Назад", "🏠 Главное меню"]]
     else:
@@ -1460,7 +1485,9 @@ async def navigation_prompt(update, context, text: str, screen: str):
     message = update.effective_message
     key = (message.chat_id, getattr(message, "message_thread_id", None))
     await clear_navigation_prompt(context, key)
-    sent = await message.reply_text(text, reply_markup=navigation_keyboard(screen), do_quote=False)
+    sent = await message.reply_text(text, reply_markup=navigation_keyboard(
+        screen, allow_web_app=update.effective_chat.type == "private",
+    ), do_quote=False)
     context.user_data.setdefault("navigation_prompts", {})[key] = sent.message_id
     schedule_transient_cleanup(context.bot, message.chat_id, (sent.message_id,), SEARCH_UI_TIMEOUT)
     return sent
@@ -1536,6 +1563,8 @@ async def receive_text_impl(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     elif text == "🎵 Моя музыка":
         await show_main_menu_impl(update, context)
         await artists_command(update, context)
+    elif text == "🎧 Мой плеер":
+        await player_command(update, context)
     elif any(normalize_youtube_url(raw.rstrip(".,!?;:)]}")) or normalize_playlist_url(raw.rstrip(".,!?;:)]}"))
              for raw in URL.findall(text)):
         await receive_url_impl(update, context)
@@ -4161,6 +4190,7 @@ async def configure_commands(app: Application) -> None:
         await app.bot.set_my_commands([
             BotCommand("menu", "Открыть меню кнопок"),
             BotCommand("start", "Открыть меню и справку"),
+            *([BotCommand("player", "Мой музыкальный плеер")] if player_url() else []),
             BotCommand("artists", "Музыка по исполнителям"),
             BotCommand("renametopic", "Переименовать текущую тему"),
             BotCommand("zip", "Скачать свои MP3 ZIP частями"),
@@ -4266,6 +4296,7 @@ def main() -> None:
     )
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("menu", show_main_menu))
+    app.add_handler(CommandHandler("player", player_command))
     app.add_handler(CommandHandler("artists", artists_command))
     app.add_handler(CommandHandler("renametopic", rename_topic_command))
     app.add_handler(CommandHandler("zip", zip_command))

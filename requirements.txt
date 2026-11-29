@@ -4,3 +4,4 @@ Telethon>=1.45,<2
 mutagen>=1.47,<2
 yt-dlp[default]>=2026.8.19
 yt-dlp-ejs
+aiohttp>=3.11,<4

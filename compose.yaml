@@ -27,3 +27,36 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+  player:
+    profiles: ["player"]
+    build: .
+    image: telega-bot:local
+    container_name: telega-player
+    command: ["python", "-m", "player.server"]
+    restart: unless-stopped
+    init: true
+    cpus: 0.75
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 64
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    env_file:
+      - .env
+    environment:
+      TELEGA_DB_PATH: /data/downloads.sqlite3
+      TELEGA_PLAYER_CACHE: /data/player-cache
+    volumes:
+      - ./data:/data
+    ports:
+      - "127.0.0.1:8091:8080"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
