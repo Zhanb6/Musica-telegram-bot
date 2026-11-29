@@ -53,13 +53,16 @@
         <button class="tab" data-tab="stats"><svg class="icon"><use href="#i-chart"/></svg>Статистика</button>
       </nav>
 
+      <p id="sync-status" class="sync-status" role="status"></p><div id="sync-conflict" class="sync-conflict" hidden><p>Настройки изменились на другом устройстве. Какие оставить?</p><button id="sync-remote" class="chip">Использовать оттуда</button><button id="sync-local" class="chip">Оставить здесь</button></div>
       <div id="notice" class="notice" role="status" hidden><span id="notice-text"></span><button id="close-notice" class="icon-button" aria-label="Скрыть уведомление"><svg class="icon"><use href="#i-close"/></svg></button></div>
 
       <section id="library-view" class="view">
+        <section id="continue-listening" class="continue-listening" hidden><button id="continue-play" class="continue-play"><span id="continue-art" class="track-art" aria-hidden="true"></span><span class="track-copy"><span class="eyebrow">Продолжить слушать</span><strong id="continue-title"></strong><span id="continue-artist" class="secondary"></span><span id="continue-position" class="secondary"></span></span><span aria-hidden="true">▶</span></button></section>
         <div id="artist-detail" class="artist-detail" hidden><button id="back-to-artists" class="text-button">← Все артисты</button><h2 id="artist-detail-title" class="sr-only"></h2><a id="open-artist-topic" class="topic-link" hidden>Открыть тему ↗</a><p id="artist-detail-count" class="sr-only"></p></div>
         <div id="collection-hero" class="collection-hero"><div id="collection-art" class="collection-art" aria-hidden="true"><svg class="icon"><use href="#i-artists"/></svg></div><div class="collection-info"><p id="collection-kicker" class="eyebrow">ТВОЯ КОЛЛЕКЦИЯ</p><h1 id="library-title">Артисты</h1><p id="library-description" class="section-description">Твоя музыка в одном месте.</p><span class="count-badge" id="library-count">0</span></div></div>
         <div class="collection-actions"><button id="collection-shuffle" class="icon-button" aria-label="Перемешивание" aria-pressed="false"><svg class="icon"><use href="#i-shuffle"/></svg></button><button id="collection-play" class="collection-play"><svg class="icon"><use href="#i-play"/></svg><span>Играть</span></button></div>
         <label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="search" type="search" autocomplete="off" placeholder="Песня или исполнитель" aria-label="Найти песню или исполнителя"></label>
+        <div class="library-shortcuts"><button id="open-history" class="chip">История</button><button id="open-mix" class="chip">Мой микс</button></div>
         <div class="library-options"><button id="favorites-filter" class="chip" aria-pressed="false">♡ Избранное</button><button id="library-queue" class="chip">Очередь</button><button id="hidden-filter" class="chip" aria-pressed="false">Скрытые</button><label><span class="sr-only">Сортировка</span><select id="sort-order"><option value="recent">По добавлению</option><option value="title">По названию</option><option value="artist">По артисту</option></select></label></div>
         <div class="list-toolbar"><label class="artist-filter"><span class="sr-only">Исполнитель</span><select id="artist-filter"><option value="">Все песни</option></select></label><span id="visible-count" class="secondary"></span><button id="library-refresh" class="refresh-button" aria-label="Обновить библиотеку">↻</button></div>
 
@@ -69,11 +72,15 @@
         <div id="library-empty" class="empty-state" hidden><svg class="icon empty-icon"><use href="#i-note"/></svg><h2 id="empty-title">Пока нет музыки</h2><p id="empty-message">Скачай песни через бота — они появятся здесь.</p><button id="empty-action" class="text-button">Вернуться в бот <svg class="icon"><use href="#i-arrow"/></svg></button></div>
       </section>
 
+      <section id="history-view" class="view" hidden><button id="history-back" class="text-button">← В библиотеку</button><div class="section-heading"><h1>История</h1><button id="history-refresh" class="chip">Обновить</button></div><p id="history-status" class="section-description" role="status"></p><div id="history-list" class="track-list"></div><button id="history-more" class="chip" hidden>Показать ещё</button></section>
+      <section id="mix-view" class="view" hidden><button id="mix-back" class="text-button">← В библиотеку</button><div class="section-heading"><div><p class="eyebrow">ТВОЯ МУЗЫКА</p><h1>Мой микс</h1><span id="mix-count" class="secondary"></span></div><button id="mix-refresh" class="chip">Обновить</button></div><p id="mix-status" class="section-description" role="status"></p><button id="mix-play" class="collection-play">▶ Играть микс</button><div id="mix-list" class="track-list"></div></section>
+
       <section id="discover-view" class="view" hidden>
         <div class="section-heading"><div><p class="eyebrow">НАЙДИ СВОЙ СЛЕДУЮЩИЙ ТРЕК</p><h1>Поиск</h1></div></div>
         <p class="section-description">Найди песню или вставь ссылку YouTube. Добавленная музыка сохранится в твоей библиотеке.</p>
         <form id="discover-form" class="discover-form"><label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="discover-query" type="search" required minlength="2" maxlength="300" placeholder="Песня, артист или ссылка" aria-label="Поиск музыки"></label><button id="discover-submit" class="primary-button" type="submit">Найти</button></form>
         <div id="discover-recents" class="search-recents" aria-label="Недавние поиски" hidden></div>
+        <button id="open-recognition" class="chip recognition-launch">🎙 Что играет рядом?</button>
         <p id="discover-status" class="section-description" role="status">Введи название или исполнителя.</p><div id="discover-results" class="track-list"></div>
       </section>
       <section id="playlists-view" class="view" hidden>
@@ -98,6 +105,8 @@
     <div class="player-content">
       <button id="show-track-details" class="player-track" aria-haspopup="dialog" aria-label="Название и исполнитель целиком"><span id="player-art" class="track-art player-art" aria-hidden="true">m.</span><span class="player-titles"><strong id="player-title">Выбери песню</strong><span id="player-artist"></span></span><svg class="icon details-indicator"><use href="#i-arrow"/></svg></button>
       <div class="playback-controls"><button id="previous" class="icon-button" aria-label="Предыдущая песня"><svg class="icon"><use href="#i-prev"/></svg></button><button id="toggle-play" class="main-play" aria-label="Воспроизвести"><svg class="icon"><use href="#i-play"/></svg></button><button id="next" class="icon-button" aria-label="Следующая песня"><svg class="icon"><use href="#i-next"/></svg></button></div>
+      <div id="player-error" class="player-error" hidden><span id="player-error-message"></span><button id="player-retry" class="chip">Повторить</button></div>
+      <p id="context-limit-notice" class="context-limit-notice" role="status" hidden></p>
       <div class="mini-timeline"><span id="mini-time">0:00 / —:—</span><span class="mini-progress" aria-hidden="true"><span id="mini-progress-fill"></span></span></div>
       <div class="seek-control"><input id="seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Позиция воспроизведения" disabled><div class="time-labels"><span id="elapsed">0:00</span><span id="player-status" aria-live="polite"></span><span id="duration">0:00</span></div></div>
     </div>
@@ -105,7 +114,9 @@
   <dialog id="track-details" tabindex="-1" class="track-details full-player" aria-labelledby="detail-title">
     <div class="details-header"><span class="sheet-drag-handle" aria-hidden="true"></span><span id="full-player-heading" class="eyebrow">ПЛЕЕР</span><button id="close-track-details" class="icon-button" aria-label="Закрыть сведения о песне"><svg class="icon"><use href="#i-close"/></svg></button></div>
     <div id="full-player-body" class="details-body">
+      <p id="full-context-limit-notice" class="context-limit-notice full-context-limit-notice" role="status" hidden></p>
       <div id="full-player-art" class="track-art full-player-art" aria-hidden="true"></div>
+      <div id="full-error" class="full-error" hidden><p id="full-error-message"></p><button id="full-retry" class="chip">Повторить</button></div>
       <p id="output-status" class="output-status" role="status" hidden></p>
 
     </div>

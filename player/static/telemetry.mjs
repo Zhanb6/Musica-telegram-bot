@@ -12,8 +12,9 @@ export class SerialTransport {
     return result;
   }
 
-  async post(path, payload) {
+  async post(path, payload, { isCurrent = () => true } = {}) {
     for (let attempt = 0; ; attempt += 1) {
+      if (!isCurrent()) throw Object.assign(new Error('Playback session changed'), { status: 401, code: 'stale_session' });
       try {
         return await this.request(path, payload, { keepalive: this.keepalive });
       } catch (error) {
@@ -25,6 +26,13 @@ export class SerialTransport {
   }
 
   idle() { return this.tail; }
+}
+
+export function scopedTransport(transport, isCurrent) {
+  return {
+    enqueue: operation => transport.enqueue(() => isCurrent() ? operation() : null),
+    post: (path, payload) => transport.post(path, payload, { isCurrent }),
+  };
 }
 
 // Positions are sampled while audio genuinely advances. A seek or a suspended
@@ -133,6 +141,8 @@ export class PlaybackReporter {
     this.running = false;
     this.baseline(position);
   }
+
+  abandon() { this.disabled = true; this.closed = true; this.running = false; }
 
   close(position) {
     if (this.closed) return;

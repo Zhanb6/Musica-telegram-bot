@@ -12,7 +12,7 @@ function setup(fetch) {
   const nodes = new Map([['app', { hidden: false }], ['gate', { hidden: true }]]);
   const $ = id => { if (!nodes.has(id)) nodes.set(id, {}); return nodes.get(id); };
   let closes = 0;
-  const context = vm.createContext({ state, $, fetch, telegram: { initData: 'fake' }, closeSheet() { closes++; }, measurePlayer() {} });
+  const context = vm.createContext({ state, $, fetch, telegram: { initData: 'fake' }, closeSheet() { closes++; }, measurePlayer() {}, cancelRecognition() {}, recordResume() {} });
   vm.runInContext(consumer, context);
   return { context, state, audio, $, closes: () => closes };
 }

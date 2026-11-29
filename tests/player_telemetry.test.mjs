@@ -126,3 +126,27 @@ test('inactive playback stops reporting and calls its own handler once', async (
   assert.equal(f.calls.filter(call => call.path.endsWith('/event')).length, 1);
   assert.equal(f.reporter.disabled, true);
 });
+
+test('reporter scoped transport drops queued old-owner operations before network dispatch', async () => {
+  const { scopedTransport } = await import('../player/static/telemetry.mjs');
+  let release; const gate = new Promise(resolve => { release = resolve; }); const requests = [];
+  const transport = new SerialTransport(async (path, payload) => { requests.push([path, payload]); return { playback_id: 'new', active: true }; });
+  transport.enqueue(() => gate);
+  let owner = 'A'; const old = new PlaybackReporter('same-owned-id', scopedTransport(transport, () => owner === 'A'));
+  old.playing(0); old.transition('pause', 1); owner = 'B';
+  const current = new PlaybackReporter('same-owned-id', scopedTransport(transport, () => owner === 'B')); current.playing(0);
+  release(); await transport.idle();
+  assert.equal(requests.filter(([path]) => path === '/api/playback/start').length, 1);
+  assert.equal(requests.filter(([path, payload]) => path === '/api/playback/event' && payload.event === 'playing').length, 1);
+});
+
+test('transport retries recheck session identity and abandonment never emits inactive/error callbacks', async () => {
+  const { scopedTransport } = await import('../player/static/telemetry.mjs');
+  let current = true, requests = 0;
+  const transport = new SerialTransport(async () => { requests++; throw new Error('Offline'); }, { sleep: async () => { current = false; } });
+  await assert.rejects(scopedTransport(transport, () => current).post('/api/playback/start', {}), error => error.code === 'stale_session');
+  assert.equal(requests, 1);
+  let callbacks = 0; const reporter = new PlaybackReporter('a', transport, { onInactive: () => callbacks++, onError: () => callbacks++ });
+  reporter.abandon(); reporter.playing(0); reporter.fail(Object.assign(new Error(), { status: 409 }));
+  assert.equal(callbacks, 0);
+});

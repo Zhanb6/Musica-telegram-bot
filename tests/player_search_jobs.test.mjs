@@ -89,11 +89,11 @@ test('single active import rejects a different concurrent video and old owner co
 test('actual playTrack handles denied async play as ready instead of reporting playing', async () => {
   const playConsumer = source.slice(source.indexOf('function playTrack('), source.indexOf('\nfunction togglePlay('));
   const statuses = [];
-  const state = { csrf: 'fake', generation: 0, preferences: {}, previewFollowsCurrent: false, addJobs: new Map() };
+  const state = { csrf: 'fake', generation: 0, trackErrors: new Map(), preferences: {}, previewFollowsCurrent: false, addJobs: new Map() };
   const audio = { paused: true, setAttribute() {}, addEventListener() {}, play: () => Promise.reject(Object.assign(new Error('gesture required'), { name: 'NotAllowedError' })) };
   const context = vm.createContext({ state, transport: {}, document: { createElement: () => audio }, $: () => ({ append() {}, setAttribute() {} }),
-    PlaybackReporter: class {}, retireAudio() {}, savePreferences() {}, refreshQueueView() {}, updateTrackDetails() {}, decorateTrackArt() {}, renderPlaybackState() {}, renderProgress() {}, measurePlayer() {},
-    setPlayerStatus: value => statuses.push(value), notice() {},
+    PlaybackReporter: class {}, scopedTransport: transport => transport, retireAudio() {}, savePreferences() {}, refreshQueueView() {}, updateTrackDetails() {}, decorateTrackArt() {}, renderPlaybackState() {}, renderContextLimitNotice() {}, renderProgress() {}, measurePlayer() {},
+    setPlayerStatus: value => statuses.push(value), notice() {}, failTrack() {},
   });
   vm.runInContext(playConsumer, context);
   let blocked = 0;

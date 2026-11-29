@@ -25,6 +25,7 @@ export function openSheet(dialog) {
 export function closeSheet(dialog, { immediate = false, fromTransform = null } = {}) {
   if (!dialog.open) return;
   if (!immediate && sheetAnimations.get(dialog)?.closing) return;
+  dialog.dispatchEvent?.(new Event('sheetclosing'));
   const visual = globalThis.getComputedStyle?.(dialog);
   const transform = fromTransform || (visual?.transform && visual.transform !== 'none' ? visual.transform : 'translateY(0)');
   const opacity = visual?.opacity || 1;

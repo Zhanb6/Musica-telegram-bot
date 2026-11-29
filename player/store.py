@@ -1,5 +1,6 @@
 """Additive playback data, independent of download/favorite history."""
 
+import base64
 import hashlib
 import json
 import math
@@ -56,6 +57,21 @@ class Store:
                     user_id INTEGER NOT NULL, track_id TEXT NOT NULL,
                     hidden INTEGER NOT NULL CHECK (hidden IN (0, 1)),
                     PRIMARY KEY (user_id, track_id));
+                CREATE TABLE IF NOT EXISTS player_sync_state (
+                    user_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL,
+                    preferences TEXT NOT NULL, updated REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS player_resume (
+                    user_id INTEGER PRIMARY KEY, track_id TEXT NOT NULL,
+                    position REAL NOT NULL, duration REAL, updated REAL NOT NULL,
+                    completed INTEGER NOT NULL DEFAULT 0);
+                CREATE TABLE IF NOT EXISTS player_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, playback_id TEXT NOT NULL UNIQUE,
+                    user_id INTEGER NOT NULL, track_id TEXT NOT NULL,
+                    artist TEXT NOT NULL, title TEXT NOT NULL,
+                    started REAL NOT NULL, updated REAL NOT NULL,
+                    position REAL NOT NULL DEFAULT 0, seconds REAL NOT NULL DEFAULT 0,
+                    event TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS player_history_user_started ON player_history(user_id,started,id);
             """)
 
     def connect(self):
@@ -240,6 +256,8 @@ class Store:
     def start(self, user_id: int, track: dict, duration: float | None):
         playback_id = secrets.token_hex(16)
         with closing(self.connect()) as db, db:
+            db.execute("UPDATE player_history SET event='stopped',updated=? WHERE user_id=? AND event IN ('playing','progress')",
+                       (self.clock(), user_id))
             db.execute("DELETE FROM player_events WHERE playback_id IN (SELECT id FROM player_playbacks WHERE user_id=?)", (user_id,))
             db.execute("DELETE FROM player_playbacks WHERE user_id=?", (user_id,))
             db.execute("INSERT INTO player_playbacks (id,user_id,track_id,artist,title,duration,last_at) VALUES (?,?,?,?,?,?,?)", (
@@ -294,10 +312,156 @@ class Store:
                                    user_id, row["track_id"], row["artist"], row["title"], day.isoformat(), stop - cursor, now,
                                ))
                     cursor = stop
+            if event == "playing" or credit > 0:
+                db.execute("INSERT OR IGNORE INTO player_history(playback_id,user_id,track_id,artist,title,started,updated,position,event) "
+                           "VALUES(?,?,?,?,?,?,?,?,?)", (row["id"], user_id, row["track_id"], row["artist"], row["title"], now - credit, now, position, event))
+            history = db.execute("SELECT 1 FROM player_history WHERE playback_id=?", (row["id"],)).fetchone()
+            if history:
+                db.execute("UPDATE player_history SET updated=?,position=?,seconds=seconds+?,event=? WHERE playback_id=?",
+                           (now, position, credit, event, row["id"]))
+            if history or row["playing"] or event in {"pause", "seek", "ended"}:
+                db.execute("INSERT INTO player_resume(user_id,track_id,position,duration,updated,completed) VALUES(?,?,?,?,?,?) "
+                           "ON CONFLICT(user_id) DO UPDATE SET track_id=excluded.track_id,position=excluded.position,"
+                           "duration=excluded.duration,updated=excluded.updated,completed=excluded.completed",
+                           (user_id, row["track_id"], position, row["duration"], now, int(event == "ended")))
             response = {"credited_seconds": credit, "total_seconds": total, "active": True, "seq": seq}
             db.execute("INSERT INTO player_events VALUES (?,?,?,?)", (row["id"], seq, fingerprint, json.dumps(response)))
             db.execute("DELETE FROM player_events WHERE playback_id=? AND seq<?", (row["id"], seq - 127))
         return response
+
+    @staticmethod
+    def _timestamp(value):
+        try:
+            if type(value) not in (int, float) or not math.isfinite(value):
+                return None
+            return datetime.fromtimestamp(value, timezone.utc).isoformat()
+        except (ValueError, OverflowError, OSError):
+            return None
+
+    @staticmethod
+    def _preferences(value, tracks, *, strict=False):
+        defaults = {"queue": [], "context": [], "contextTrack": None, "shuffle": False, "repeat": "off", "sort": "recent"}
+        if not isinstance(value, dict):
+            if strict:
+                raise PlayerError(400, "invalid_preferences", "Передайте настройки плеера.")
+            return defaults
+        valid = {track["id"] for track in tracks if track.get("supported") is not False}
+        if strict:
+            if set(value) != set(defaults):
+                raise PlayerError(400, "invalid_preferences", "Передайте все настройки плеера без дополнительных полей.")
+            for key in ("queue", "context"):
+                ids = value[key]
+                if not isinstance(ids, list) or len(ids) > 500 or any(not isinstance(identity, str) or identity not in valid for identity in ids):
+                    raise PlayerError(400, "invalid_preferences", "Подборка содержит недоступные песни или слишком много записей.")
+            if (len(set(value["context"])) != len(value["context"]) or type(value["shuffle"]) is not bool
+                    or value["repeat"] not in ("off", "all", "one") or value["sort"] not in ("recent", "title", "artist")
+                    or value["contextTrack"] is not None and (not isinstance(value["contextTrack"], str) or value["contextTrack"] not in value["context"])):
+                raise PlayerError(400, "invalid_preferences", "Некорректные настройки плеера.")
+        for key in ("queue", "context"):
+            ids = value.get(key)
+            defaults[key] = [identity for identity in (ids[:500] if isinstance(ids, list) else []) if isinstance(identity, str) and identity in valid]
+        defaults["context"] = list(dict.fromkeys(defaults["context"]))
+        anchor = value.get("contextTrack")
+        defaults["contextTrack"] = anchor if isinstance(anchor, str) and anchor in defaults["context"] else None
+        defaults["shuffle"] = value.get("shuffle") is True
+        defaults["repeat"] = value.get("repeat") if value.get("repeat") in ("off", "all", "one") else "off"
+        defaults["sort"] = value.get("sort") if value.get("sort") in ("recent", "title", "artist") else "recent"
+        return defaults
+
+    def player_state(self, user_id: int, tracks=None):
+        tracks = self.tracks(user_id) if tracks is None else tracks
+        with closing(self.connect()) as db:
+            settings = db.execute("SELECT * FROM player_sync_state WHERE user_id=?", (user_id,)).fetchone()
+            resume = db.execute("SELECT * FROM player_resume WHERE user_id=?", (user_id,)).fetchone()
+        try:
+            preferences = json.loads(settings["preferences"]) if settings else None
+        except (ValueError, TypeError):
+            preferences = None
+        result = {"revision": settings["revision"] if settings and type(settings["revision"]) is int and settings["revision"] >= 0 else 0,
+                  "preferences": self._preferences(preferences, tracks), "updated_at": self._timestamp(settings["updated"]) if settings else None,
+                  "resume": None}
+        available = {track["id"] for track in tracks if not track.get("hidden") and track.get("supported") is not False}
+        if (resume and resume["track_id"] in available and type(resume["position"]) in (int, float)
+                and math.isfinite(resume["position"]) and 0 <= resume["position"] <= 86400):
+            duration = resume["duration"]
+            duration = duration if type(duration) in (int, float) and math.isfinite(duration) and duration > 0 else None
+            result["resume"] = {"track_id": resume["track_id"], "position": min(resume["position"], duration) if duration else resume["position"],
+                                "duration": duration, "updated_at": self._timestamp(resume["updated"]), "completed": bool(resume["completed"])}
+        return result
+
+    def save_player_state(self, user_id: int, revision, preferences, tracks=None):
+        if type(revision) is not int or not 0 <= revision < 2**53:
+            raise PlayerError(400, "invalid_revision", "Некорректная версия настроек.")
+        tracks = self.tracks(user_id) if tracks is None else tracks
+        validated = self._preferences(preferences, tracks, strict=True)
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            previous = db.execute("SELECT revision FROM player_sync_state WHERE user_id=?", (user_id,)).fetchone()
+            current = previous["revision"] if previous and type(previous["revision"]) is int and previous["revision"] >= 0 else 0
+            if current != revision:
+                raise PlayerError(409, "state_conflict", "Настройки изменились на другом устройстве. Загрузите актуальную версию.")
+            db.execute("INSERT INTO player_sync_state(user_id,revision,preferences,updated) VALUES(?,?,?,?) "
+                       "ON CONFLICT(user_id) DO UPDATE SET revision=excluded.revision,preferences=excluded.preferences,updated=excluded.updated",
+                       (user_id, current + 1, json.dumps(validated), self.clock()))
+        return self.player_state(user_id, tracks)
+
+    def listening_history(self, user_id: int, *, limit=20, before=None, tracks=None):
+        if type(limit) is not int or not 1 <= limit <= 50:
+            raise PlayerError(400, "invalid_history", "Размер страницы истории должен быть от 1 до 50.")
+        cursor = None
+        if before is not None:
+            try:
+                if not isinstance(before, str) or not 1 <= len(before) <= 160:
+                    raise ValueError()
+                cursor = json.loads(base64.urlsafe_b64decode(before + "=" * (-len(before) % 4)))
+                if (not isinstance(cursor, list) or len(cursor) != 2 or type(cursor[0]) not in (int, float)
+                        or not math.isfinite(cursor[0]) or cursor[0] < 0 or type(cursor[1]) is not int or cursor[1] < 1):
+                    raise ValueError()
+            except (ValueError, TypeError, UnicodeError):
+                raise PlayerError(400, "invalid_history", "Некорректная страница истории.") from None
+        with closing(self.connect()) as db:
+            condition = " AND (started<? OR (started=? AND id<?))" if cursor else ""
+            params = (user_id, cursor[0], cursor[0], cursor[1], limit + 1) if cursor else (user_id, limit + 1)
+            rows = db.execute("SELECT * FROM player_history WHERE user_id=?" + condition + " ORDER BY started DESC,id DESC LIMIT ?", params).fetchall()
+        tracks = self.tracks(user_id) if tracks is None else tracks
+        owned = {track["id"]: track for track in tracks}
+        items = [{"id": row["playback_id"], "track_id": row["track_id"], "title": row["title"], "artist": row["artist"],
+                  "started_at": self._timestamp(row["started"]), "updated_at": self._timestamp(row["updated"]), "position": row["position"],
+                  "seconds": row["seconds"], "event": row["event"], "available": row["track_id"] in owned and owned[row["track_id"]].get("supported") is not False,
+                  "hidden": bool(owned.get(row["track_id"], {}).get("hidden"))} for row in rows[:limit]]
+        last = rows[limit - 1] if len(rows) > limit else None
+        next_cursor = base64.urlsafe_b64encode(json.dumps([last["started"], last["id"]]).encode()).decode().rstrip("=") if last else None
+        return {"items": items, "next_cursor": next_cursor, "timezone": "UTC"}
+
+    def mix(self, user_id: int, *, seed=None, limit=30, tracks=None):
+        if type(limit) is not int or not 1 <= limit <= 100 or seed is not None and (not isinstance(seed, str) or not 1 <= len(seed) <= 64):
+            raise PlayerError(400, "invalid_mix", "Некорректные параметры подборки.")
+        seed = seed if seed is not None else datetime.fromtimestamp(self.clock(), timezone.utc).date().isoformat()
+        tracks = self.tracks(user_id) if tracks is None else tracks
+        tracks = [track for track in tracks if not track.get("hidden") and track.get("supported") is not False]
+        with closing(self.connect()) as db:
+            seconds = dict(db.execute("SELECT track_id,SUM(seconds) FROM player_daily WHERE user_id=? GROUP BY track_id", (user_id,)).fetchall())
+        def priority(track):
+            weight = 1 + 3 * bool(track.get("favorite")) + .75 * math.log1p(max(0, seconds.get(track["id"], 0)) / 60)
+            try:
+                age = max(0, self.clock() - datetime.fromisoformat(track["added_at"]).timestamp()) / 86400
+                weight += 1 / (1 + age / 14)
+            except (ValueError, TypeError, KeyError):
+                pass
+            random = (int.from_bytes(hashlib.sha256(f"{user_id}:{seed}:{track['id']}".encode()).digest()[:8], "big") + 1) / (2**64 + 1)
+            return (-math.log(random) / weight, track["id"])
+        ranked = sorted(tracks, key=priority)
+        result = []
+        while ranked and len(result) < limit:
+            used = set()
+            remaining = []
+            for track in ranked:
+                if track["artist"] not in used and len(result) < limit:
+                    result.append(track["id"]); used.add(track["artist"])
+                else:
+                    remaining.append(track)
+            ranked = remaining
+        return {"track_ids": result, "seed": seed, "generated_at": self._timestamp(self.clock()), "reason": "favorites/listening/recency"}
 
     def stats(self, user_id: int, period: str):
         if period not in {"7d", "30d", "all"}:

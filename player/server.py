@@ -4,6 +4,7 @@ import asyncio
 import hmac
 import json
 import logging
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,11 +16,13 @@ from dotenv import load_dotenv
 from .auth import public_origin, verify_init_data
 from .media import MediaCache, TelegramMedia
 from .store import PlayerError, Store
+from .recognition import MAX_AUDIO_BYTES, RecognitionError, RecognitionService
 
 
 COOKIE = "musica_session"
 STATE = web.AppKey("player_state", dict)
 SESSION = getattr(web, "RequestKey", web.AppKey)("player_session", dict)
+MAX_JSON_BYTES = 32768
 SECURITY = {
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
     "Content-Security-Policy": "default-src 'self'; script-src 'self' https://telegram.org; style-src 'self'; img-src 'self' data: https://i.ytimg.com; media-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org",
@@ -58,7 +61,14 @@ async def body(request):
     if request.content_type != "application/json":
         raise PlayerError(400, "invalid_json", "Нужен JSON-запрос.")
     try:
-        value = await request.json()
+        if request.content_length is not None and request.content_length > MAX_JSON_BYTES:
+            raise PlayerError(413, "body_too_large", "Запрос слишком большой.")
+        raw = bytearray()
+        async for chunk in request.content.iter_chunked(8192):
+            raw.extend(chunk)
+            if len(raw) > MAX_JSON_BYTES:
+                raise PlayerError(413, "body_too_large", "Запрос слишком большой.")
+        value = json.loads(raw)
     except (ValueError, UnicodeError):
         raise PlayerError(400, "invalid_json", "Некорректный JSON.") from None
     if not isinstance(value, dict):
@@ -126,6 +136,100 @@ async def visibility(request):
     data = await body(request)
     result = await asyncio.to_thread(request.app[STATE]["store"].visibility, request[SESSION]["user_id"],
                                      data.get("track_id"), data.get("hidden"))
+    return web.json_response(result)
+
+
+async def available_tracks(request):
+    state = request.app[STATE]
+    tracks = await asyncio.to_thread(state["store"].tracks, request[SESSION]["user_id"])
+    for track in tracks:
+        track["supported"] = track["audio_file_id"] not in state["cache"].unsupported
+    return tracks
+
+
+async def player_state(request):
+    store, user = request.app[STATE]["store"], request[SESSION]["user_id"]
+    tracks = await available_tracks(request)
+    if request.method == "POST":
+        data = await body(request)
+        if set(data) != {"revision", "preferences"}:
+            raise PlayerError(400, "invalid_preferences", "Передайте версию и настройки плеера.")
+        try:
+            result = await asyncio.to_thread(store.save_player_state, user, data["revision"], data["preferences"], tracks)
+        except PlayerError as error:
+            if error.code != "state_conflict":
+                raise
+            current = await asyncio.to_thread(store.player_state, user, tracks)
+            return web.json_response({"error": {"code": error.code, "message": error.message}, "state": current}, status=409)
+    else:
+        result = await asyncio.to_thread(store.player_state, user, tracks)
+    return web.json_response(result)
+
+
+def query_limit(request, default):
+    value = request.query.get("limit", str(default))
+    if not value.isascii() or not value.isdecimal() or len(value) > 3:
+        raise PlayerError(400, "invalid_limit", "Некорректный размер подборки.")
+    return int(value)
+
+
+async def listening_history(request):
+    result = await asyncio.to_thread(request.app[STATE]["store"].listening_history, request[SESSION]["user_id"],
+                                     limit=query_limit(request, 20), before=request.query.get("before"), tracks=await available_tracks(request))
+    return web.json_response(result)
+
+
+async def mix(request):
+    result = await asyncio.to_thread(request.app[STATE]["store"].mix, request[SESSION]["user_id"],
+                                     seed=request.query.get("seed"), limit=query_limit(request, 30), tracks=await available_tracks(request))
+    return web.json_response(result)
+
+
+async def recognize(request):
+    if request.content_type != "multipart/form-data":
+        raise PlayerError(400, "invalid_audio", "Добавьте короткую запись музыки.")
+    if request.content_length is not None and request.content_length > MAX_AUDIO_BYTES + 65536:
+        raise PlayerError(413, "audio_too_large", "Запись должна быть меньше 5 МБ.")
+    try:
+        reader = await request.multipart()
+        part = await reader.next()
+        if part is None or part.name != "audio":
+            raise PlayerError(400, "invalid_audio", "Добавьте файл в поле audio.")
+        filename = (part.filename or "")[:256]
+        mime_type = part.headers.get("Content-Type", "")[:100]
+        recording = bytearray()
+        while True:
+            chunk = await part.read_chunk(65536)
+            if not chunk:
+                break
+            recording.extend(chunk)
+            if len(recording) > MAX_AUDIO_BYTES:
+                raise PlayerError(413, "audio_too_large", "Запись должна быть меньше 5 МБ.")
+        if await reader.next() is not None:
+            raise PlayerError(400, "invalid_audio", "Отправьте только одну запись.")
+    except (ValueError, AssertionError):
+        raise PlayerError(400, "invalid_audio", "Не удалось прочитать запись.") from None
+    if not recording:
+        raise PlayerError(400, "invalid_audio", "Добавьте короткую запись музыки.")
+    state, user = request.app[STATE], request[SESSION]["user_id"]
+    now = state["store"].clock()
+    attempts = state["recognition_attempts"]
+    remaining = 10 - (now - attempts.get(user, -math.inf))
+    if remaining > 0:
+        return web.json_response({"error": {"code": "recognition_busy", "message": "Подождите немного перед следующей записью."}},
+                                 status=429, headers={"Retry-After": str(math.ceil(remaining))})
+    for identity, attempted in list(attempts.items()):
+        if now - attempted >= 10:
+            del attempts[identity]
+    if len(attempts) >= 1024:
+        raise PlayerError(429, "recognition_busy", "Распознавание занято. Повторите попытку позже.")
+    attempts[user] = now
+    if state["recognition"] is None:
+        state["recognition"] = RecognitionService()
+    try:
+        result = await state["recognition"].recognize(bytes(recording), mime_type, filename)
+    except RecognitionError as error:
+        raise PlayerError(error.status, error.code, error.message) from None
     return web.json_response(result)
 
 
@@ -212,9 +316,9 @@ async def health(request):
     return web.json_response({"status": "ok"})
 
 
-def create_app(config: Config, *, store=None, downloader=None, catalog=None):
-    app = web.Application(middlewares=[protect], client_max_size=32768)
-    app[STATE] = {"config": config, "store": store or Store(config.db_path)}
+def create_app(config: Config, *, store=None, downloader=None, catalog=None, recognition=None):
+    app = web.Application(middlewares=[protect], client_max_size=MAX_AUDIO_BYTES + 65536)
+    app[STATE] = {"config": config, "store": store or Store(config.db_path), "recognition": recognition, "recognition_attempts": {}}
 
     async def lifespan(application):
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as client:
@@ -228,11 +332,18 @@ def create_app(config: Config, *, store=None, downloader=None, catalog=None):
                 yield
             finally:
                 await service.close()
+                if application[STATE]["recognition"] is not None:
+                    await application[STATE]["recognition"].close()
 
     app.cleanup_ctx.append(lifespan)
     app.router.add_post("/api/auth", auth)
     app.router.add_get("/api/library", library)
     app.router.add_post("/api/library/visibility", visibility)
+    app.router.add_get("/api/player-state", player_state)
+    app.router.add_post("/api/player-state", player_state)
+    app.router.add_get("/api/history", listening_history)
+    app.router.add_get("/api/mix", mix)
+    app.router.add_post("/api/recognize", recognize)
     app.router.add_get("/api/media/{track_id}", media)
     app.router.add_post("/api/playback/start", start)
     app.router.add_post("/api/playback/event", event)

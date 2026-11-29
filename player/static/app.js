@@ -1,23 +1,27 @@
+import { PreferenceSync } from './sync.mjs';
+import { ownedResume, readResume, writeResume, newestResume, playbackFailure } from './resume.mjs';
+import { RecognitionRecorder } from './recognition.mjs';
+import { bindQueueDrag } from './queue_drag.mjs';
 import { pageScrollPosition, scrollPageTo } from './modal_scroll.mjs';
 import { bindBackGesture } from './navigation.mjs';
 import { bindSheetGestures, openSheet, closeSheet } from './sheet_gestures.mjs';
 import { youtubeCover, collectionCovers } from './artwork.mjs';
-import { PlaybackReporter, SerialTransport } from './telemetry.mjs';
+import { PlaybackReporter, SerialTransport, scopedTransport } from './telemetry.mjs';
 import { previewPlayback } from './preview.mjs';
 import { keyboardViewport, keyboardEditorFrame } from './viewport.mjs';
 import { libraryTracks, groupArtists, ownedArtistTopics } from './library.mjs';
 import { discoveryTarget, discoveryIdentity, localSearchTracks, readSearchRecents, rememberSearch } from './discovery.mjs';
-import { validatePreferences, nextPlayback, consumeQueuedRequest, queueRequestIsCurrent, shuffledQueue, upcomingPlayback } from './preferences.mjs';
+import { PREFERENCE_LIMIT, validatePreferences, nextPlayback, consumeQueuedRequest, queueRequestIsCurrent, shuffledQueue, upcomingPlayback } from './preferences.mjs';
 
 const $ = id => document.getElementById(id);
 const telegram = window.Telegram?.WebApp;
 const BOT_LAUNCH_URL = 'https://t.me/Musica_Downloadbot?start=player';
 const state = {
-  csrf: null, sessionGeneration: 0, tracks: [], filtered: [], collectionTracks: [], tab: 'artists', period: '7d',
+  csrf: null, sessionGeneration: 0, sync: null, resume: null, localResume: null, resumeBucket: '', hasPlayedCurrent: false, mediaLastPosition: 0, trackErrors: new Map(), tracks: [], filtered: [], collectionTracks: [], tab: 'artists', period: '7d',
   current: null, currentFromQueue: false, audio: null, reporter: null, detachAudio: null, generation: 0,
   seeking: false, seekTarget: null, statsRequest: 0,
   userId: null, preferences: { queue: [], context: [], contextTrack: null, shuffle: false, repeat: 'off', sort: 'recent' },
-  selectedArtist: null, artistListScrollY: 0, playlistListScrollY: 0, artistTopics: new Map(), preview: null, previewContext: [], previewFollowsCurrent: false, actionView: null, queueRevision: 0, favorites: new Set(), onlyFavorites: false, onlyHidden: false, hiddenReturnFilters: null, visibilityJobs: new Map(), playlists: [], selectedPlaylist: null, searchRequest: 0, searchQuery: '', searchResults: [], searchRecents: [], searchFlight: null, musicIntent: 0, addJobs: new Map(),
+  libraryChild: null, history: { items: [], cursor: null, loaded: false, pending: false, request: 0, error: '' }, mix: { ids: [], seed: '', pending: false, request: 0, error: '' }, queueDragCleanups: [], queueUndo: null, recognition: null, recognitionEpoch: 0, recognitionAbort: null, selectedArtist: null, artistListScrollY: 0, playlistListScrollY: 0, artistTopics: new Map(), preview: null, previewContext: [], previewFollowsCurrent: false, actionView: null, queueRevision: 0, favorites: new Set(), onlyFavorites: false, onlyHidden: false, hiddenReturnFilters: null, visibilityJobs: new Map(), playlists: [], selectedPlaylist: null, searchRequest: 0, searchQuery: '', searchResults: [], searchRecents: [], searchFlight: null, musicIntent: 0, addJobs: new Map(),
 };
 
 function icon(name) {
@@ -81,7 +85,8 @@ function notice(message) {
 }
 
 function authFailed(message, title = 'Открой плеер через бота') {
-  state.sessionGeneration++;
+  recordResume(true);
+  state.sessionGeneration++; state.sync?.dispose(); cancelRecognition(); state.reporter?.abandon();
   state.audio?.pause();
   state.csrf = null;
   closeSheet($('track-details'), { immediate: true }); closeSheet($('action-dialog'), { immediate: true });
@@ -95,16 +100,16 @@ function authFailed(message, title = 'Открой плеер через бот�
   measurePlayer();
 }
 
-async function request(path, payload, { keepalive = false } = {}) {
+async function request(path, payload, { keepalive = false, formData = false, signal, method } = {}) {
   const owner = state.userId, generation = state.sessionGeneration, csrf = state.csrf;
   const headers = {};
   if (payload !== undefined) {
-    headers['Content-Type'] = 'application/json';
+    if (!formData) headers['Content-Type'] = 'application/json';
     if (state.csrf && path !== '/api/auth') headers['X-CSRF-Token'] = state.csrf;
   }
   const response = await fetch(path, {
-    method: payload === undefined ? 'GET' : 'POST', headers, credentials: 'same-origin',
-    ...(payload === undefined ? {} : { body: JSON.stringify(payload) }), keepalive,
+    method: method || (payload === undefined ? 'GET' : 'POST'), headers, credentials: 'same-origin',
+    ...(payload === undefined ? {} : { body: formData ? payload : JSON.stringify(payload) }), keepalive, ...(signal ? { signal } : {}),
   });
   let body;
   try { body = await response.json(); }
@@ -112,7 +117,7 @@ async function request(path, payload, { keepalive = false } = {}) {
   if (!response.ok) {
     const error = new Error(body.error?.message || 'Не удалось подключиться. Попробуй ещё раз.');
     error.status = response.status;
-    error.code = body.error?.code;
+    error.code = body.error?.code; error.state = body.state;
     error.retryAfter = Number(response.headers.get('Retry-After')) || 0;
     if (response.status === 401 && path !== '/api/auth' && owner === state.userId && generation === state.sessionGeneration && csrf === state.csrf) {
       authFailed('Сессия закончилась. Открой «🎧 Мой плеер» в боте заново.');
@@ -142,6 +147,8 @@ function trackRow(track, queue = state.filtered, playlistId = null, preserveOrde
   copy.append(textElement('span', 'track-title track-preview-title', track.title));
   copy.append(textElement('span', 'track-performer', track.performer || track.artist));
   if (track.supported === false) copy.append(textElement('span', 'unavailable-label', track.reason || 'Аудио пока недоступно'));
+  const failure = state.trackErrors?.get(track.id);
+  if (failure) { copy.append(textElement('span', 'track-failure', failure.message), textElement('span', 'discovery-play-label track-retry-label', 'Повторить')); play.setAttribute('aria-label', `Повторить: ${track.title}. ${failure.message}`); }
   play.append(art, copy);
   let pointer = null;
   play.addEventListener('pointerdown', event => {
@@ -156,6 +163,7 @@ function trackRow(track, queue = state.filtered, playlistId = null, preserveOrde
     const selection = window.getSelection?.();
     if ((event.detail !== 0 && moved) || (selection?.toString() && play.contains(selection.anchorNode))) return;
     noteMusicSelection();
+    if (state.trackErrors?.has(track.id)) { if (state.current?.id !== track.id) setContext(queue.map(item => item.id), !preserveOrder, track.id); retryTrack(track); return; }
     if (state.current?.id === track.id) { if (state.audio?.paused) togglePlay(); }
     else { setContext(queue.map(item => item.id), !preserveOrder, track.id); playTrack(track); }
   });
@@ -302,7 +310,7 @@ function renderPlaybackState() {
   const playing = audio && !audio.paused && !audio.ended;
   $('toggle-play').replaceChildren(icon(playing ? 'pause' : 'play'));
   $('toggle-play').setAttribute('aria-label', playing ? 'Пауза' : 'Воспроизвести');
-  for (const row of document.querySelectorAll('#track-list .track-row, #playlist-tracks .track-row, #action-content .track-row, #discover-results .track-row')) {
+  for (const row of document.querySelectorAll('#track-list .track-row, #playlist-tracks .track-row, #action-content .track-row, #discover-results .track-row, #history-list .track-row, #mix-list .track-row')) {
     const current = row.dataset.trackId === state.current?.id;
     row.classList.toggle('current', current);
     const button = row.querySelector('.track-action');
@@ -310,12 +318,13 @@ function renderPlaybackState() {
       const track = state.tracks.find(item => item.id === row.dataset.trackId);
       if (!track) continue;
       button.setAttribute('aria-pressed', String(Boolean(current && playing)));
-      button.setAttribute('aria-label', `${current && playing ? 'Играет' : 'Играть'}: ${track.title} — ${track.performer || track.artist}`);
+      const failure = state.trackErrors?.get(track.id);
+      button.setAttribute('aria-label', failure ? `Повторить: ${track.title}. ${failure.message}` : `${current && playing ? 'Играет' : 'Играть'}: ${track.title} — ${track.performer || track.artist}`);
       const label = row.querySelector('.discovery-play-label'); if (label) label.textContent = current && playing ? 'Играет' : 'Играть';
     }
   }
   updateTrackDetails();
-  renderCollectionPlayback();
+  renderCollectionPlayback(); renderContinue(); renderTrackFailure();
 }
 
 function renderProgress() {
@@ -349,6 +358,7 @@ function setPlayerStatus(text, loading = false) {
 
 function retireAudio() {
   if (!state.audio) return;
+  recordResume(true);
   state.reporter?.sample(state.audio.currentTime, state.audio.playbackRate);
   state.reporter?.close(state.audio.currentTime);
   state.detachAudio?.();
@@ -358,11 +368,14 @@ function retireAudio() {
   state.audio.remove();
 }
 
-function playTrack(track, fromQueue = false, onBlocked = null) {
+function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0) {
   if (!state.csrf || track.supported === false) return;
   retireAudio();
   const generation = ++state.generation;
-  state.current = track;
+  const owner = state.userId, session = state.sessionGeneration, csrf = state.csrf;
+  const reportSession = () => owner === state.userId && session === state.sessionGeneration && csrf === state.csrf;
+  const currentReport = () => generation === state.generation && reportSession();
+  state.current = track; state.hasPlayedCurrent = false; state.mediaLastPosition = Math.max(0, Number(startPosition) || 0); state.trackErrors.delete(track.id);
   if (state.previewFollowsCurrent) state.preview = track;
   state.currentFromQueue = fromQueue;
   if (!fromQueue) state.preferences.contextTrack = track.id;
@@ -376,15 +389,15 @@ function playTrack(track, fromQueue = false, onBlocked = null) {
   audio.src = `/api/media/${encodeURIComponent(track.id)}`;
   state.audio = audio;
   $('audio-slot').append(audio);
-  const reporter = new PlaybackReporter(track.id, transport, {
+  const reporter = new PlaybackReporter(track.id, scopedTransport(transport, reportSession), {
     onInactive: () => {
-      if (generation !== state.generation) return;
+      if (!currentReport()) return;
       audio.pause();
       setPlayerStatus('Пауза');
       notice('Воспроизведение открыто в другом окне. Нажми на песню заново, чтобы слушать здесь.');
     },
     onError: error => {
-      if (generation !== state.generation || error.status === 401) return;
+      if (!currentReport() || error.status === 401) return;
       notice('Музыка играет, но статистика временно не обновляется. Открой песню заново после восстановления связи.');
     },
 
@@ -392,22 +405,27 @@ function playTrack(track, fromQueue = false, onBlocked = null) {
   state.reporter = reporter;
   const listeners = [];
   const listen = (event, operation) => {
-    const listener = () => { if (generation === state.generation) operation(); };
+    const listener = () => { if (currentReport()) operation(); };
     audio.addEventListener(event, listener);
     listeners.push([event, listener]);
   };
   state.detachAudio = () => listeners.forEach(([event, listener]) => audio.removeEventListener(event, listener));
   listen('playing', () => {
+    state.hasPlayedCurrent = true; state.trackErrors.delete(track.id); recordResume(true, false, true);
     for (const job of state.addJobs.values()) if (job.trackId === track.id) job.blocked = false;
     reporter.playing(audio.currentTime);
     setPlayerStatus('Играет');
     renderPlaybackState();
   });
-  listen('timeupdate', () => { reporter.sample(audio.currentTime, audio.playbackRate); renderProgress(); });
-  listen('loadedmetadata', () => { renderProgress(); measurePlayer(); });
+  listen('timeupdate', () => { state.mediaLastPosition = audio.currentTime; reporter.sample(audio.currentTime, audio.playbackRate); renderProgress(); recordResume(); });
+  listen('loadedmetadata', () => {
+    if (startPosition > 0) { audio.currentTime = Number.isFinite(audio.duration) ? Math.min(startPosition, Math.max(0, audio.duration - .1)) : startPosition; startPosition = 0; }
+    state.mediaLastPosition = audio.currentTime; renderProgress(); measurePlayer();
+  });
   listen('pause', () => {
     reporter.sample(audio.currentTime, audio.playbackRate);
     reporter.transition('pause', audio.currentTime);
+    recordResume(true, audio.ended);
     setPlayerStatus(audio.ended ? 'Конец песни' : 'Пауза');
     renderPlaybackState(); renderProgress();
   });
@@ -418,11 +436,13 @@ function playTrack(track, fromQueue = false, onBlocked = null) {
     setPlayerStatus('Загрузка…', true);
   });
   listen('seeking', () => {
+    state.mediaLastPosition = audio.currentTime;
     reporter.transition('seek', audio.currentTime);
     state.seeking = true;
     setPlayerStatus('Перемотка…');
   });
   listen('seeked', () => {
+    state.mediaLastPosition = audio.currentTime; recordResume(true);
     state.seeking = false; state.seekTarget = null;
     if (!audio.paused && audio.readyState >= 3) reporter.playing(audio.currentTime);
     setPlayerStatus(audio.paused ? 'Пауза' : 'Играет');
@@ -431,13 +451,12 @@ function playTrack(track, fromQueue = false, onBlocked = null) {
   listen('ended', () => {
     reporter.sample(audio.currentTime, audio.playbackRate);
     reporter.transition('ended', audio.currentTime);
-    setPlayerStatus('Конец песни'); renderProgress();
+    recordResume(true, true); setPlayerStatus('Конец песни'); renderProgress();
     stepTrack(1, true);
   });
   listen('error', () => {
     reporter.transition('buffering', audio.currentTime);
-    setPlayerStatus('Не удалось открыть аудио');
-    notice('Не удалось загрузить эту песню. Попробуй снова или выбери другую.');
+    failTrack(track, audio.error);
     renderPlaybackState();
   });
   $('player-title').textContent = track.title;
@@ -447,13 +466,17 @@ function playTrack(track, fromQueue = false, onBlocked = null) {
   decorateTrackArt($('player-art'), track);
   $('now-playing').hidden = false;
   $('notice').hidden = true;
+  const limit = state.contextLimitNotice;
+  if (limit && limit.intent === state.musicIntent) { notice(limit.message); limit.intent = null; }
+  renderContextLimitNotice();
   setPlayerStatus('Загрузка аудио…', true);
   renderPlaybackState();
   renderProgress();
   measurePlayer();
   // Keep play() in the original user gesture for iOS webviews.
   audio.play().catch(error => {
-    if (generation !== state.generation || error.name === 'AbortError') return;
+    if (!currentReport() || error.name === 'AbortError') return;
+    failTrack(track, error);
     setPlayerStatus('Нажми воспроизведение');
     renderPlaybackState();
     if (error.name === 'NotAllowedError') onBlocked?.();
@@ -465,7 +488,7 @@ function togglePlay() {
   noteMusicSelection();
   if (!state.audio || !state.current) return;
   if (state.audio.paused || state.audio.ended) {
-    if (state.reporter?.disabled || state.audio.error) { playTrack(state.current, state.currentFromQueue); return; }
+    if (state.reporter?.disabled || state.audio.error) { retryTrack(state.current); return; }
     state.audio.play().catch(() => notice('Нажми воспроизведение ещё раз.'));
   } else state.audio.pause();
 }
@@ -506,7 +529,7 @@ function updateTrackDetails() {
   $('full-favorite').classList.toggle('favorite', favorite);
   $('full-favorite').setAttribute('aria-label', favorite ? 'Убрать из избранного' : 'Добавить в избранное');
   $('full-favorite').setAttribute('aria-pressed', String(favorite));
-  renderFullProgress();
+  renderFullProgress(); renderTrackFailure(); renderContextLimitNotice();
 }
 
 function renderFullProgress() {
@@ -587,7 +610,9 @@ async function loadStats(flush = true) {
 }
 
 function switchTab(tab, { root = false } = {}) {
+  if (state.actionView === 'recognition' && tab !== state.tab) { cancelRecognition(); closeSheet($('action-dialog'), { immediate: true }); }
   if (root) {
+    state.libraryChild = null;
     if (state.onlyHidden) leaveHiddenLibrary();
     if (tab === 'artists') state.selectedArtist = null;
     if (tab === 'playlists') state.selectedPlaylist = null;
@@ -595,7 +620,9 @@ function switchTab(tab, { root = false } = {}) {
   compactSearchRestore = null;
   state.tab = tab;
   scrollPageTo({ top: 0, behavior: 'instant' });
-  $('library-view').hidden = !['library', 'artists'].includes(tab);
+  $('library-view').hidden = !['library', 'artists'].includes(tab) || Boolean(state.libraryChild);
+  $('history-view').hidden = tab !== 'library' || state.libraryChild !== 'history';
+  $('mix-view').hidden = tab !== 'library' || state.libraryChild !== 'mix';
   for (const name of ['discover', 'playlists', 'stats']) $(`${name}-view`).hidden = tab !== name;
   document.querySelectorAll('[data-tab]').forEach(button => {
     button.classList.toggle('active', button.dataset.tab === tab);
@@ -670,7 +697,23 @@ function updateKeyboardLayout() {
   });
 }
 
+function resetOwnerPresentation() {
+  state.statsRequest++; state.playlists = []; state.favorites = new Set();
+  state.selectedArtist = null; state.selectedPlaylist = null; state.onlyFavorites = false;
+  state.artistListScrollY = 0; state.playlistListScrollY = 0; state.contextLimitNotice = null;
+  state.hasPlayedCurrent = false; state.resumeBucket = ''; state.queueUndo = null; state.previewContext = [];
+  $('search').value = ''; $('artist-filter').value = ''; $('favorites-filter').setAttribute('aria-pressed', 'false');
+  for (const id of ['history-list', 'mix-list', 'playlist-list', 'playlist-tracks', 'track-rankings', 'artist-rankings', 'action-content', 'action-song']) $(id).replaceChildren();
+  $('total-time').textContent = '0 с'; $('stat-summary').textContent = 'Начни с любимой песни';
+  $('rankings').hidden = true; $('stats-empty').hidden = false; $('notice').hidden = true;
+  $('playlist-title').textContent = ''; $('detail-title').textContent = ''; $('detail-artist').textContent = '';
+  $('context-limit-notice').hidden = true; $('full-context-limit-notice').hidden = true;
+  state.tab = 'library';
+}
+
 async function initialize() {
+  recordResume(true);
+  state.sync?.dispose(); cancelRecognition(); state.reporter?.abandon(); state.audio?.pause();
   const authentication = ++state.sessionGeneration;
   if (!telegram?.initData) {
     const insideTelegram = telegram?.platform && telegram.platform !== 'unknown';
@@ -692,27 +735,176 @@ async function initialize() {
     for (const [id, job] of state.addJobs) if (job.generation !== authentication) state.addJobs.delete(id);
     for (const [id, job] of state.visibilityJobs) if (job.generation !== authentication) state.visibilityJobs.delete(id);
     state.csrf = auth.csrf;
-    if (state.userId !== null && state.userId !== String(auth.user.id)) {
-      state.addJobs.clear(); state.visibilityJobs.clear(); state.onlyHidden = false; state.hiddenReturnFilters = null; noteMusicSelection(); state.searchResults = []; state.searchQuery = ''; state.searchRequest++; $('discover-query').value = '';
+    const ownerChanged = state.userId !== null && state.userId !== String(auth.user.id);
+    if (ownerChanged) {
+      state.addJobs.clear(); state.visibilityJobs.clear(); state.trackErrors.clear(); state.localResume = null; state.resume = null; state.libraryChild = null; state.history = { items: [], cursor: null, loaded: false, pending: false, request: 0, error: '' }; state.mix = { ids: [], seed: '', pending: false, request: 0, error: '' }; state.onlyHidden = false; state.hiddenReturnFilters = null; noteMusicSelection(); state.searchResults = []; state.searchQuery = ''; state.searchRequest++; $('discover-query').value = '';
       state.detachAudio?.(); state.audio?.pause(); state.audio?.remove(); state.audio = null; state.reporter = null; state.current = null; state.preview = null; state.previewFollowsCurrent = false;
+      resetOwnerPresentation();
     }
     state.userId = String(auth.user.id);
     state.searchRecents = readSearchRecents(searchStorage(), state.userId); renderSearchRecents(); renderDiscover();
     if (!await refreshLibrary() || authentication !== state.sessionGeneration) return;
     restorePreferences();
+    state.localResume = readResume(searchStorage(), state.userId, state.tracks); state.resume = state.localResume;
+    await connectPlayerState(authentication);
+    if (authentication !== state.sessionGeneration) return;
     const [favorites, playlists] = await Promise.all([request('/api/favorites'), request('/api/playlists')]);
     if (authentication !== state.sessionGeneration || state.userId !== String(auth.user.id)) return;
     state.favorites = new Set(favorites.track_ids);
     state.playlists = playlists.playlists;
     $('sort-order').value = state.preferences.sort;
     renderPreferences();
+    if (ownerChanged) { renderHistory(); renderMix(); renderPlaylists(); switchTab('library', { root: true }); }
     $('gate').hidden = true;
     $('app').hidden = false;
-    renderLibrary();
+    $('now-playing').hidden = !state.audio || !state.current;
+    renderLibrary(); renderPlaybackState(); measurePlayer();
   } catch (error) {
     if (authentication !== state.sessionGeneration) return;
     authFailed(error.status === 401 ? 'Не удалось подтвердить сессию. Открой плеер заново кнопкой в боте.' : error.message);
   }
+}
+
+async function connectPlayerState(generation) {
+  const owner = state.userId, csrf = state.csrf;
+  const current = () => owner === state.userId && generation === state.sessionGeneration && csrf === state.csrf;
+  const sync = new PreferenceSync({
+    read: () => request('/api/player-state'),
+    write: (payload, options) => request('/api/player-state', payload, options),
+    onState: (remote, { preferences }) => {
+      if (!current()) return;
+      state.resume = newestResume(remote.resume, state.localResume, state.tracks); renderContinue();
+      if (preferences) {
+        const next = validatePreferences(remote.preferences, state.tracks);
+        const changed = JSON.stringify(next) !== JSON.stringify(state.preferences);
+        state.preferences = next;
+        try { localStorage.setItem(preferenceKey(), JSON.stringify(state.preferences)); } catch {}
+        if (changed) { state.queueUndo = null; $('sort-order').value = state.preferences.sort; renderPreferences(); refreshQueueView(); renderLibrary(); }
+        renderContextLimitNotice();
+      }
+    },
+    onStatus: (status, error) => {
+      if (!current()) return;
+      $('sync-status').textContent = status === 'invalid' ? `Настройки не синхронизированы: ${error?.message || 'проверь очередь и подборку.'}` : { saved: 'Настройки синхронизированы', saving: 'Сохраняем настройки…', offline: 'Изменения ещё не синхронизированы', conflict: 'Настройки изменились на другом устройстве' }[status] || '';
+    },
+    onConflict: conflict => { if (current()) $('sync-conflict').hidden = !conflict; },
+    onChange: metadata => { if (current()) { try { localStorage.setItem(`musica.player.sync.v1.${owner}`, JSON.stringify(metadata)); } catch {} } },
+  });
+  state.sync = sync;
+  let legacy = false; try { legacy = localStorage.getItem(preferenceKey()) !== null; } catch {}
+  let metadata = null; try { metadata = JSON.parse(localStorage.getItem(`musica.player.sync.v1.${owner}`)); } catch {}
+  if (state.preferences.queue.length > PREFERENCE_LIMIT) metadata = { ...metadata, dirty: true };
+  await sync.connect(state.preferences, legacy, metadata);
+}
+
+function renderContextLimitNotice() {
+  const context = state.preferences.context;
+  const limited = state.contextLimitNotice;
+  const matches = limited && limited.context.length === context.length && limited.context.every((id, index) => id === context[index]);
+  for (const id of ['context-limit-notice', 'full-context-limit-notice']) {
+    $(id).hidden = !matches;
+    $(id).textContent = matches ? 'В подборке играют 500 песен. Остальные доступны в библиотеке.' : '';
+  }
+}
+
+function recordResume(force = false, completed = false, activity = false) {
+  if (!state.hasPlayedCurrent || !state.current || !state.audio || !state.userId) return;
+  const position = Math.max(0, Number(state.audio.currentTime) || state.mediaLastPosition || 0);
+  const duration = Number.isFinite(state.audio.duration) && state.audio.duration > 0 ? state.audio.duration : state.current.duration_seconds || null;
+  const previous = state.localResume;
+  const ended = completed || state.audio.ended === true;
+  const changed = !previous || previous.track_id !== state.current.id || previous.position !== position || Boolean(previous.completed) !== ended;
+  const updatedAt = activity || changed ? new Date().toISOString() : previous.updated_at;
+  const value = { track_id: state.current.id, position, duration, completed: ended, updated_at: updatedAt };
+  state.localResume = value;
+  const bucket = `${value.track_id}:${Math.floor(position / 5)}:${completed}`;
+  if (force || bucket !== state.resumeBucket) { state.resumeBucket = bucket; writeResume(searchStorage(), state.userId, value); }
+  state.resume = ownedResume(value, state.tracks);
+}
+
+function renderContinue() {
+  const resume = ownedResume(state.resume, state.tracks);
+  $('continue-listening').hidden = !resume || Boolean(state.audio && !state.audio.ended);
+  if (!resume) return;
+  const track = state.tracks.find(track => track.id === resume.track_id);
+  decorateTrackArt($('continue-art'), track);
+  $('continue-title').textContent = track.title; $('continue-artist').textContent = track.performer || track.artist;
+  $('continue-position').textContent = `${clock(resume.position)}${resume.duration ? ` / ${clock(resume.duration)}` : ''}`;
+}
+
+function continueListening() {
+  const resume = ownedResume(state.resume, state.tracks); if (!resume) return;
+  const track = state.tracks.find(track => track.id === resume.track_id); noteMusicSelection();
+  const fromQueue = state.preferences.contextTrack !== track.id;
+  playTrack(track, fromQueue, null, resume.position);
+}
+
+function renderTrackFailure() {
+  for (const row of document.querySelectorAll('.track-row')) {
+    const failure = state.trackErrors.get(row.dataset.trackId);
+    let reason = row.querySelector('.track-failure'), retry = row.querySelector('.track-retry-label');
+    if (!failure) { reason?.remove(); retry?.remove(); continue; }
+    const copy = row.querySelector('.track-copy');
+    if (!reason) { reason = textElement('span', 'track-failure', ''); copy?.append(reason); }
+    reason.textContent = failure.message;
+    if (!retry) copy?.append(textElement('span', 'discovery-play-label track-retry-label', 'Повторить'));
+  }
+  for (const prefix of ['player', 'full']) {
+    const track = prefix === 'full' ? state.preview : state.current;
+    const failure = track && state.trackErrors.get(track.id);
+    $(`${prefix}-error`).hidden = !failure;
+    $(`${prefix}-error-message`).textContent = failure?.message || '';
+  }
+  measurePlayer();
+}
+
+function failTrack(track, error) {
+  const existing = state.trackErrors.get(track.id);
+  if (existing?.generation === state.generation && existing.kind !== 'policy') return;
+  const reason = track.supported === false ? { kind: 'unsupported', message: track.reason || 'Этот файл пока недоступен в плеере.' } : playbackFailure(error);
+  const failure = { ...reason, position: Math.max(0, Number(state.audio?.currentTime) || 0, state.mediaLastPosition || 0), fromQueue: state.currentFromQueue, generation: state.generation };
+  state.trackErrors.set(track.id, failure); setPlayerStatus(reason.kind === 'policy' ? 'Нажми ▶' : 'Ошибка аудио');
+  renderTrackFailure(); recordResume(true);
+  if (reason.kind === 'media') diagnoseTrack(track, failure);
+}
+
+async function diagnoseTrack(track, failure) {
+  const owner = state.userId, session = state.sessionGeneration, csrf = state.csrf;
+  try { await request(`/api/media/${encodeURIComponent(track.id)}`, undefined, { method: 'HEAD' }); }
+  catch (error) {
+    if (state.userId !== owner || state.sessionGeneration !== session || state.csrf !== csrf || state.trackErrors.get(track.id) !== failure) return;
+    const reasons = { 404: 'Эта песня больше недоступна. Выбери другую.', 413: 'Файл больше лимита Telegram 20 МБ. Выбери другую версию песни.', 422: 'Telegram не отдаёт этот MP3: файл пустой или больше лимита 20 МБ. Выбери другую версию песни.', 403: 'Нет доступа к этому аудио.', 502: 'Telegram временно не отдаёт файл. Попробуй ещё раз.', 503: 'Сервис временно недоступен. Попробуй ещё раз.' };
+    if (reasons[error.status]) failure.message = reasons[error.status];
+    renderTrackFailure();
+  }
+}
+
+function retryTrack(track = state.current) {
+  if (!track) return;
+  noteMusicSelection();
+  if (track.supported === false) { notice(track.reason || 'Этот файл недоступен в плеере.'); return; }
+  const failure = state.trackErrors.get(track.id);
+  if (failure?.kind === 'policy' && state.current?.id === track.id && state.audio && !state.audio.error && !state.reporter?.disabled) { state.trackErrors.delete(track.id); togglePlay(); renderTrackFailure(); return; }
+  const position = state.current?.id === track.id ? failure?.position ?? state.audio?.currentTime ?? 0 : failure?.position || 0;
+  const fromQueue = state.current?.id === track.id ? state.currentFromQueue : false;
+  playTrack(track, fromQueue, null, position);
+}
+
+function cleanupQueueDrag() {
+  for (const cleanup of state.queueDragCleanups || []) cleanup();
+  state.queueDragCleanups = [];
+}
+
+function clearUpcoming() {
+  const undo = { queue: [...state.preferences.queue], context: [...state.preferences.context], contextTrack: state.preferences.contextTrack, repeat: state.preferences.repeat, owner: state.userId, generation: state.sessionGeneration, revision: state.queueRevision + 1 };
+  state.preferences = { ...state.preferences, queue: [], context: [], contextTrack: null, repeat: 'off' }; state.queueUndo = undo;
+  savePreferences(); renderPreferences(); refreshQueueView(); renderContextLimitNotice();
+}
+
+function restoreUpcoming(undo) {
+  if (state.queueUndo !== undo || undo.owner !== state.userId || undo.generation !== state.sessionGeneration || undo.revision !== state.queueRevision) return;
+  state.preferences = validatePreferences({ ...state.preferences, queue: undo.queue, context: undo.context, contextTrack: undo.contextTrack, repeat: undo.repeat }, state.tracks);
+  state.queueUndo = null; savePreferences(); renderPreferences(); refreshQueueView(); renderContextLimitNotice();
 }
 
 function preferenceKey() { return `musica.player.v2.${state.userId}`; }
@@ -720,23 +912,34 @@ function preferenceKey() { return `musica.player.v2.${state.userId}`; }
 function savePreferences() {
   if (!state.userId) return;
   try { localStorage.setItem(preferenceKey(), JSON.stringify(state.preferences)); } catch {}
+  state.sync?.edit(state.preferences);
 }
 
 function restorePreferences() {
   let value;
   try { value = JSON.parse(localStorage.getItem(preferenceKey())); } catch {}
   state.preferences = validatePreferences(value, state.tracks);
+  if (state.preferences.queue.length > PREFERENCE_LIMIT) notice('В сохранённой очереди больше 500 песен. Записи сохранены здесь: убери лишние, чтобы синхронизировать очередь.');
+  else if (Array.isArray(value?.context) && new Set(value.context).size > PREFERENCE_LIMIT) notice('Сохранённая подборка ограничена 500 песнями, включая выбранную. Остальные можно включить из библиотеки.');
   refreshQueueView();
 }
 
 function setContext(ids, applyShuffle = false, current = null) {
+  state.queueUndo = null;
+  const oversized = new Set(ids).size > PREFERENCE_LIMIT; state.contextLimitNotice = null;
   if (applyShuffle && state.preferences.shuffle) ids = shuffledQueue(ids, current);
   state.preferences = validatePreferences({ ...state.preferences, context: ids, contextTrack: current }, state.tracks);
+  if (oversized) {
+    const message = 'В очередь воспроизведения включены 500 песен из этой подборки, включая выбранную. Остальные можно включить из библиотеки.';
+    state.contextLimitNotice = { message, context: state.preferences.context, intent: state.musicIntent }; notice(message);
+  }
   savePreferences();
-  refreshQueueView();
+  refreshQueueView(); renderContextLimitNotice();
 }
 
 function setManualQueue(ids) {
+  if (ids.length > PREFERENCE_LIMIT && ids.length >= state.preferences.queue.length) { notice('Лимит очереди — 500 песен. Убери лишние записи, чтобы добавить новую.'); return false; }
+  state.queueUndo = null;
   state.preferences = validatePreferences({ ...state.preferences, queue: ids }, state.tracks);
   savePreferences();
   refreshQueueView();
@@ -766,7 +969,12 @@ async function refreshLibrary() {
   if (artists.includes(artistValue)) $('artist-filter').value = artistValue;
   $('library-count').textContent = String(state.tracks.length);
   $('library-description').textContent = `${state.tracks.length} ${plural(state.tracks.length, ['песня', 'песни', 'песен'])} · ${artists.length} ${plural(artists.length, ['исполнитель', 'исполнителя', 'исполнителей'])} · из твоей библиотеки Telegram`;
-  state.preferences = validatePreferences(state.preferences, state.tracks);
+  const sanitized = validatePreferences(state.preferences, state.tracks);
+  const changed = JSON.stringify(sanitized) !== JSON.stringify(state.preferences);
+  state.preferences = sanitized;
+  // Bootstrap reads occur before restoring owner-local preferences and connecting sync.
+  if (changed && state.sync && !state.sync.disposed) savePreferences();
+  renderContextLimitNotice();
   refreshQueueView();
   renderLibrary();
   renderPlaylists();
@@ -799,6 +1007,7 @@ function actionError(message) {
 }
 
 function openActions(title) {
+  cleanupQueueDrag(); if (state.actionView === 'recognition') cancelRecognition();
   state.actionView = null; state.queueRevision++;
   $('action-title').textContent = title; $('action-title').hidden = false;
   $('action-song').hidden = true; $('action-song').replaceChildren();
@@ -829,6 +1038,9 @@ function openTrackActions(track, playlistId = null, queue = state.filtered) {
   visibilityButton.disabled = Boolean(visibility?.pending);
   content.append(visibilityButton);
   if (visibility?.error) content.append(textElement('p', 'action-error', visibility.error));
+  if (track.supported !== false) content.append(actionButton('Играть следующей', () => {
+    noteMusicSelection(); setManualQueue([track.id, ...state.preferences.queue]); openQueue();
+  }));
   if (track.supported !== false) content.append(actionButton('＋ Добавить в очередь', () => {
     noteMusicSelection();
     setManualQueue([...state.preferences.queue, track.id]);
@@ -944,6 +1156,7 @@ function queueAction(label, index, track, action, operation, className = 'menu-a
 }
 
 function renderQueue() {
+  cleanupQueueDrag();
   const content = document.createDocumentFragment();
   const previous = $('action-content');
   const active = document.activeElement;
@@ -963,12 +1176,17 @@ function renderQueue() {
     current.append(art, songCopy(state.current)); content.append(current);
   }
   content.append(textElement('p', 'eyebrow queue-next-label', 'Далее'));
+  if (state.preferences.queue.length >= PREFERENCE_LIMIT) content.append(textElement('p', 'section-description', state.preferences.queue.length > PREFERENCE_LIMIT ? `В очереди ${state.preferences.queue.length} песен. Записи сохранены здесь. Убери лишние, чтобы осталось не больше 500 для синхронизации.` : 'Очередь заполнена: 500 песен. Убери одну, чтобы добавить новую.'));
+  if (state.preferences.queue.length || state.preferences.context.length || (state.current && state.preferences.repeat === 'one')) content.append(actionButton('Очистить очередь', clearUpcoming, 'chip'));
+  const undo = state.queueUndo;
+  if (undo && undo.revision === state.queueRevision && undo.owner === state.userId && undo.generation === state.sessionGeneration) content.append(actionButton('Отменить очистку', () => restoreUpcoming(undo), 'chip'));
   if (state.preferences.repeat !== 'off') content.append(textElement('p', 'queue-repeat', state.preferences.repeat === 'one' ? 'Повтор песни' : 'Повтор подборки'));
   const upcoming = upcomingPlayback(state.preferences, state.current?.id).filter(item => state.tracks.some(track => track.id === item.id));
   if (!upcoming.length) content.append(textElement('p', 'section-description', 'Следующих песен пока нет. Добавь песню через ···.'));
   for (const item of upcoming) {
     const track = state.tracks.find(track => track.id === item.id);
-    const entry = textElement('div', 'queue-entry queue-song', '');
+    const entry = textElement('div', `queue-entry queue-song${item.index !== null ? ' queue-item' : ''}`, '');
+    if (item.index !== null) entry.dataset.queueIndex = String(item.index);
     const play = item.index !== null ? queueAction('', item.index, track, 'play', () => {
       noteMusicSelection();
       const selected = consumeQueuedRequest(state.preferences, state.current?.id, item.index);
@@ -995,6 +1213,14 @@ function renderQueue() {
         controls.append(button);
       }
       controls.append(queueAction('Убрать', item.index, track, 'remove', () => { setManualQueue(state.preferences.queue.filter((_, position) => position !== item.index)); }, 'chip'));
+      const handle = textElement('button', 'icon-button queue-drag-handle', '☰'); handle.type = 'button'; handle.setAttribute('aria-label', `Перетащить: ${track.title}`);
+      controls.prepend(handle);
+      const request = { revision: state.queueRevision, index: item.index, id: track.id };
+      state.queueDragCleanups.push(bindQueueDrag(handle, { index: item.index,
+        isCurrent: () => state.actionView === 'queue' && $('action-dialog').open && !$('action-dialog').classList.contains('sheet-closing') && queueRequestIsCurrent(state.preferences, request, state.queueRevision),
+        getTargets: () => [...$('action-content').querySelectorAll('.queue-item')].map(element => ({ index: Number(element.dataset.queueIndex), element })),
+        onMove: target => { const ids = [...state.preferences.queue]; const [id] = ids.splice(item.index, 1); ids.splice(target, 0, id); setManualQueue(ids); },
+      }));
       entry.append(controls);
     }
     content.append(entry);
@@ -1010,6 +1236,146 @@ function renderQueue() {
 
 }
 
+function openLibraryChild(kind) {
+  if (state.onlyHidden) leaveHiddenLibrary();
+  state.selectedArtist = null; state.libraryChild = kind; switchTab('library');
+  if (kind === 'history') { renderHistory(); if (!state.history.loaded) loadHistory(); }
+  if (kind === 'mix') { renderMix(); if (!state.mix.ids.length) loadMix(); }
+}
+
+function historyDate(value) {
+  const date = new Date(value); if (!Number.isFinite(date.getTime())) return 'Дата неизвестна';
+  const today = new Date(), yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return 'Сегодня';
+  if (date.toDateString() === yesterday.toDateString()) return 'Вчера';
+  return date.toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' });
+}
+
+function renderHistory() {
+  const fragment = document.createDocumentFragment(); let group = null;
+  for (const item of state.history.items) {
+    const day = historyDate(item.started_at);
+    if (day !== group) { fragment.append(textElement('h2', 'search-section-title', day)); group = day; }
+    const track = state.tracks.find(track => track.id === item.track_id);
+    const available = item.available !== false && track && track.supported !== false;
+    const row = available ? trackRow(track, [track], null, true) : textElement('article', 'history-unavailable', `${item.title} — ${item.artist} · Больше недоступна`);
+    const date = new Date(item.started_at);
+    const time = Number.isFinite(date.getTime()) ? date.toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' }) : '';
+    row.append(textElement('span', 'history-meta', `${time}${item.seconds > 0 ? ` · прослушано ${clock(item.seconds)}` : ''}${item.hidden ? ' · скрытая песня' : ''}`));
+    fragment.append(row);
+  }
+  $('history-list').replaceChildren(fragment);
+  $('history-status').textContent = state.history.error || (state.history.pending ? 'Загружаем историю…' : !state.history.items.length ? 'Здесь появятся песни, которые ты включишь в плеере.' : '');
+  $('history-more').hidden = !state.history.cursor && !state.history.error;
+  $('history-more').disabled = state.history.pending;
+  $('history-more').textContent = state.history.error ? 'Повторить' : 'Показать ещё';
+  $('history-refresh').disabled = state.history.pending;
+}
+
+async function loadHistory(reset = false) {
+  const history = state.history; if (history.pending) return;
+  const owner = state.userId, generation = state.sessionGeneration, requestId = ++history.request;
+  if (reset) { history.items = []; history.cursor = null; history.loaded = false; }
+  const cursor = history.cursor; history.pending = true; history.error = ''; renderHistory();
+  try {
+    const data = await request(`/api/history?limit=20${cursor ? `&before=${encodeURIComponent(cursor)}` : ''}`);
+    if (state.userId !== owner || state.sessionGeneration !== generation || state.history !== history || history.request !== requestId) return;
+    const known = new Set(history.items.map(item => item.id));
+    for (const item of Array.isArray(data.items) ? data.items : []) if (typeof item.id === 'string' && !known.has(item.id)) { known.add(item.id); history.items.push(item); }
+    history.cursor = typeof data.next_cursor === 'string' ? data.next_cursor : null; history.loaded = true;
+  } catch (error) { if (state.userId === owner && state.sessionGeneration === generation && state.history === history) history.error = error.message; }
+  finally { history.pending = false; if (state.userId === owner && state.sessionGeneration === generation && state.history === history) renderHistory(); }
+}
+
+function mixSeed() { return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`; }
+
+function renderMix() {
+  const tracks = state.mix.ids.map(id => state.tracks.find(track => track.id === id && !track.hidden && track.supported !== false)).filter(Boolean);
+  $('mix-list').replaceChildren(...tracks.map(track => trackRow(track, tracks, null, true)));
+  $('mix-count').textContent = `${tracks.length} ${plural(tracks.length, ['песня', 'песни', 'песен'])}`;
+  $('mix-status').textContent = state.mix.error || (state.mix.pending ? 'Собираем микс…' : !tracks.length ? 'Добавь музыку в библиотеку — и здесь появится твой микс.' : 'Любимое и недавние находки из твоей библиотеки.');
+  $('mix-play').disabled = !tracks.length; $('mix-refresh').disabled = state.mix.pending;
+}
+
+async function loadMix(refresh = false) {
+  const mix = state.mix; if (mix.pending) return;
+  if (refresh || !mix.seed) {
+    try { mix.seed = !refresh && searchStorage()?.getItem(`musica.mix.v1.${state.userId}`) || mixSeed(); } catch { mix.seed = mixSeed(); }
+    if (typeof mix.seed !== 'string' || !mix.seed.length || mix.seed.length > 64) mix.seed = mixSeed();
+    try { searchStorage()?.setItem(`musica.mix.v1.${state.userId}`, mix.seed); } catch {}
+  }
+  const owner = state.userId, generation = state.sessionGeneration, requestId = ++mix.request;
+  mix.pending = true; mix.error = ''; renderMix();
+  try {
+    const data = await request(`/api/mix?seed=${encodeURIComponent(mix.seed)}&limit=30`);
+    if (state.userId !== owner || state.sessionGeneration !== generation || state.mix !== mix || mix.request !== requestId) return;
+    mix.ids = [...new Set(Array.isArray(data.track_ids) ? data.track_ids : [])].filter(id => state.tracks.some(track => track.id === id && !track.hidden && track.supported !== false));
+  } catch (error) { if (state.userId === owner && state.sessionGeneration === generation && state.mix === mix) mix.error = error.message; }
+  finally { mix.pending = false; if (state.userId === owner && state.sessionGeneration === generation && state.mix === mix) renderMix(); }
+}
+
+function cancelRecognition() {
+  state.recognitionEpoch++; state.recognitionRequest = (state.recognitionRequest || 0) + 1;
+  state.recognition?.cancel(); state.recognition = null; state.recognitionIdentity = null; state.recognitionAbort?.abort(); state.recognitionAbort = null;
+}
+
+function openRecognition() {
+  const content = openActions('Что играет рядом?'); state.actionView = 'recognition';
+  const epoch = ++state.recognitionEpoch;
+  const identity = { owner: state.userId, generation: state.sessionGeneration, csrf: state.csrf }; state.recognitionIdentity = identity;
+  const valid = () => state.recognitionEpoch === epoch && state.userId === identity.owner && state.sessionGeneration === identity.generation && state.csrf === identity.csrf;
+  content.append(textElement('p', 'section-description', 'Запиши до 12 секунд или выбери короткий фрагмент до 15 секунд и 5 МБ. Звук отправится в Shazam для распознавания.'));
+  const status = textElement('p', 'recognition-status', 'Музыка рядом? Нажми на микрофон.'); status.id = 'recognition-status'; status.setAttribute('role', 'status');
+  const controls = textElement('div', 'recognition-controls', '');
+  const record = textElement('button', 'primary-button', '🎙 Записать 12 секунд'); record.type = 'button'; record.id = 'recognition-record';
+  const stop = textElement('button', 'chip', 'Распознать сейчас'); stop.type = 'button'; stop.id = 'recognition-stop'; stop.hidden = true;
+  const cancel = textElement('button', 'chip', 'Отмена'); cancel.type = 'button'; cancel.addEventListener('click', () => closeSheet($('action-dialog')));
+  const fileLabel = textElement('label', 'recognition-file', 'Или загрузить аудиофрагмент');
+  const file = document.createElement('input'); file.type = 'file'; file.accept = 'audio/*,video/mp4,video/webm'; file.id = 'recognition-file'; fileLabel.append(file);
+  const result = textElement('div', 'recognition-result', ''); result.id = 'recognition-result';
+  controls.append(record, stop, cancel); content.append(status, controls, fileLabel, result);
+  const recorder = new RecognitionRecorder({
+    onStatus: (kind, message) => {
+      if (!valid() || state.recognition !== recorder) return;
+      status.textContent = message; stop.hidden = kind !== 'recording'; record.disabled = kind === 'permission' || kind === 'recording'; file.disabled = record.disabled;
+    },
+    onClip: blob => uploadRecognition(blob, epoch, identity),
+  });
+  state.recognition = recorder;
+  record.addEventListener('click', () => {
+    if (!valid()) return;
+    noteMusicSelection(); if (state.audio && !state.audio.paused) state.audio.pause();
+    state.recognitionAbort?.abort(); state.recognitionRequest = (state.recognitionRequest || 0) + 1; result.replaceChildren(); recorder.start();
+  });
+  stop.addEventListener('click', () => recorder.stop());
+  file.addEventListener('change', () => { const clip = file.files?.[0]; file.value = ''; if (clip && valid()) { noteMusicSelection(); recorder.cancel(); uploadRecognition(clip, epoch, identity); } });
+}
+
+async function uploadRecognition(blob, epoch, identity = state.recognitionIdentity) {
+  if (epoch !== state.recognitionEpoch || state.actionView !== 'recognition' || !identity || identity.owner !== state.userId || identity.generation !== state.sessionGeneration || identity.csrf !== state.csrf) return;
+  const status = $('recognition-status'), result = $('recognition-result');
+  if (!blob.size || blob.size > 5 * 1024 * 1024) { status.textContent = 'Выбери фрагмент до 5 МБ.'; return; }
+  const owner = state.userId, generation = state.sessionGeneration, requestId = state.recognitionRequest = (state.recognitionRequest || 0) + 1;
+  state.recognitionAbort?.abort(); const controller = new AbortController(); state.recognitionAbort = controller;
+  const current = () => state.userId === owner && state.sessionGeneration === generation && state.recognitionEpoch === epoch && state.recognitionRequest === requestId && state.actionView === 'recognition' && $('action-dialog').open;
+  status.textContent = 'Распознаём фрагмент…'; result.replaceChildren();
+  const form = new FormData();
+  const extension = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
+  form.append('audio', blob, blob.name || `recording.${extension}`);
+  try {
+    const data = await request('/api/recognize', form, { formData: true, signal: controller.signal });
+    if (!current()) return;
+    if (!data.matched) { status.textContent = 'Не удалось узнать песню. Попробуй фрагмент погромче или без разговоров.'; return; }
+    if (typeof data.title !== 'string' || !data.title.trim()) throw new Error('Не удалось прочитать результат. Попробуй ещё раз.');
+    status.textContent = 'Песня найдена'; result.append(textElement('strong', '', data.title), textElement('p', 'secondary', data.artist || ''));
+    const query = (typeof data.query === 'string' ? data.query : `${data.artist || ''} ${data.title}`).trim().slice(0, 150);
+    const find = textElement('button', 'primary-button', 'Найти эту песню'); find.type = 'button';
+    find.addEventListener('click', () => { closeSheet($('action-dialog'), { immediate: true }); switchTab('discover'); $('discover-query').value = query; updateDiscoverInput(); searchMusic({ preventDefault() {} }, { plainText: true }); });
+    result.append(find);
+  } catch (error) { if (current() && error.name !== 'AbortError') status.textContent = `${error.message}${error.retryAfter > 0 ? ` Повтори через ${error.retryAfter} с.` : ''}`; }
+  finally { if (state.recognitionAbort === controller) state.recognitionAbort = null; }
+}
+
 async function setTrackVisibility(track, hidden, { play = false } = {}) {
   const intent = play ? noteMusicSelection() : null;
   const owner = state.userId, generation = state.sessionGeneration, csrf = state.csrf;
@@ -1022,7 +1388,7 @@ async function setTrackVisibility(track, hidden, { play = false } = {}) {
   state.visibilityJobs.set(track.id, entry);
   const current = () => state.userId === owner && state.sessionGeneration === generation && state.csrf === csrf && state.visibilityJobs.get(track.id) === entry;
   const render = () => {
-    renderLibrary(); renderPlaylists(); renderDiscover();
+    renderLibrary(); renderPlaylists(); renderDiscover(); if (state.libraryChild === 'mix') renderMix();
     const action = state.actionTrack;
     if (state.actionView === 'track' && action?.id === track.id && $('action-dialog').open && !$('action-dialog').classList.contains('sheet-closing')) {
       const owned = state.tracks.find(item => item.id === track.id);
@@ -1054,7 +1420,7 @@ function renderSearchRecents() {
   for (const query of state.searchRecents) {
     const button = textElement('button', 'chip recent-search', query);
     button.type = 'button';
-    button.addEventListener('click', () => { $('discover-query').value = query; updateDiscoverInput(); searchMusic({ preventDefault() {} }); });
+    button.addEventListener('click', () => { $('discover-query').value = query; updateDiscoverInput(); searchMusic({ preventDefault() {} }, { plainText: !discoveryIdentity(query) }); });
     fragment.append(button);
   }
   $('discover-recents').replaceChildren(fragment);
@@ -1127,14 +1493,14 @@ function updateDiscoverInput() {
   renderDiscover();
 }
 
-async function searchMusic(event) {
+async function searchMusic(event, { plainText = false } = {}) {
   event.preventDefault();
   const query = $('discover-query').value.trim();
   const requestId = ++state.searchRequest;
   state.searchQuery = query; state.searchResults = []; renderDiscover();
   try {
     if (query.length < 2) throw new Error('Напиши хотя бы 2 символа.');
-    const target = discoveryTarget(query);
+    const target = plainText ? { kind: 'search', query } : discoveryTarget(query);
     if (target.kind === 'search' && query.length > 150) throw new Error('Для поиска — до 150 символов. Ссылка YouTube может быть длиннее.');
     if (query.length > 300) throw new Error('Сократи ссылку до 300 символов.');
     state.searchRecents = rememberSearch(searchStorage(), state.userId, query, state.searchRecents); renderSearchRecents();
@@ -1236,7 +1602,7 @@ function leaveHiddenLibrary() {
 }
 
 function canGoBack() {
-  return Boolean(topSheet() || (state.tab === 'artists' && state.selectedArtist !== null) || (state.tab === 'playlists' && state.selectedPlaylist !== null) || (state.tab === 'library' && state.onlyHidden));
+  return Boolean(topSheet() || (state.tab === 'artists' && state.selectedArtist !== null) || (state.tab === 'playlists' && state.selectedPlaylist !== null) || (state.tab === 'library' && (state.onlyHidden || state.libraryChild)));
 }
 
 function goBack() {
@@ -1250,18 +1616,48 @@ function goBack() {
     state.selectedPlaylist = null; renderPlaylists();
     scrollPageTo({ top: state.playlistListScrollY || 0, behavior: 'instant' }); return;
   }
+  if (state.tab === 'library' && state.libraryChild) { state.libraryChild = null; switchTab('library'); return; }
   if (state.tab === 'library' && state.onlyHidden) { leaveHiddenLibrary(); renderLibrary(); scrollPageTo({ top: 0, behavior: 'instant' }); }
 }
 
 function syncBackButton() {
   const available = canGoBack();
-  $('page-back').hidden = !available || Boolean(topSheet()) || (state.tab === 'artists' && state.selectedArtist !== null) || (state.tab === 'playlists' && state.selectedPlaylist !== null);
+  $('page-back').hidden = !available || Boolean(topSheet()) || (state.tab === 'artists' && state.selectedArtist !== null) || (state.tab === 'playlists' && state.selectedPlaylist !== null) || Boolean(state.libraryChild);
   if (available) telegram?.BackButton?.show(); else telegram?.BackButton?.hide();
 }
 
 $('back-to-artists').addEventListener('click', goBack);
 $('back-to-playlists').addEventListener('click', goBack);
 $('page-back').addEventListener('click', goBack);
+$('continue-play').addEventListener('click', continueListening);
+$('player-retry').addEventListener('click', () => retryTrack());
+$('full-retry').addEventListener('click', () => {
+  const track = state.preview; if (!track || !state.trackErrors.has(track.id)) return;
+  if (track.id !== state.current?.id) setContext(state.previewContext, true, track.id);
+  retryTrack(track);
+});
+$('sync-remote').addEventListener('click', () => state.sync?.useRemote());
+$('sync-local').addEventListener('click', () => state.sync?.keepLocal());
+$('open-history').addEventListener('click', () => openLibraryChild('history'));
+$('open-mix').addEventListener('click', () => openLibraryChild('mix'));
+$('history-back').addEventListener('click', goBack);
+$('mix-back').addEventListener('click', goBack);
+$('history-more').addEventListener('click', () => loadHistory());
+$('history-refresh').addEventListener('click', () => loadHistory(true));
+$('mix-refresh').addEventListener('click', () => loadMix(true));
+$('mix-play').addEventListener('click', () => {
+  noteMusicSelection(); const ids = state.mix.ids.filter(id => state.tracks.some(track => track.id === id && !track.hidden && track.supported !== false));
+  if (!ids.length) return; setContext(ids, false, ids[0]); playTrack(state.tracks.find(track => track.id === ids[0]));
+});
+$('open-recognition').addEventListener('click', openRecognition);
+window.addEventListener('focus', () => { if (state.csrf) state.sync?.refresh(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    recordResume(true); cancelRecognition(); cleanupQueueDrag();
+    if (state.actionView === 'recognition') closeSheet($('action-dialog'), { immediate: true });
+  }
+  else if (state.csrf) state.sync?.refresh();
+});
 $('hidden-filter').addEventListener('click', () => {
   if (state.onlyHidden) { goBack(); return; }
   state.hiddenReturnFilters = { search: $('search').value, artist: $('artist-filter').value, favorites: state.onlyFavorites };
@@ -1301,13 +1697,14 @@ function toggleShuffle() {
 $('shuffle').addEventListener('click', toggleShuffle);
 $('collection-shuffle').addEventListener('click', toggleShuffle);
 $('collection-play').addEventListener('click', playCollection);
-$('repeat').addEventListener('click', () => { const modes = ['off', 'all', 'one']; state.preferences.repeat = modes[(modes.indexOf(state.preferences.repeat) + 1) % 3]; savePreferences(); renderPreferences(); });
+$('repeat').addEventListener('click', () => { const modes = ['off', 'all', 'one']; state.preferences.repeat = modes[(modes.indexOf(state.preferences.repeat) + 1) % 3]; state.queueUndo = null; savePreferences(); renderPreferences(); refreshQueueView(); });
 $('show-queue').addEventListener('click', openQueue);
 $('library-queue').addEventListener('click', openQueue);
 $('library-refresh').addEventListener('click', async () => { const button = $('library-refresh'); button.disabled = true; try { if (await refreshLibrary()) notice('Библиотека обновлена'); } catch (error) { notice(error.message); } finally { button.disabled = false; } });
 $('current-actions').addEventListener('click', () => { if (state.preview) openTrackActions(state.preview, null, state.previewContext.map(id => state.tracks.find(track => track.id === id)).filter(Boolean)); });
 $('close-action').addEventListener('click', () => closeSheet($('action-dialog')));
-$('action-dialog').addEventListener('close', () => { if (!$('action-dialog').open) { state.actionView = null; state.queueRevision++; } });
+$('action-dialog').addEventListener('close', () => { if (!$('action-dialog').open) { cleanupQueueDrag(); cancelRecognition(); state.actionView = null; state.queueRevision++; } });
+$('action-dialog').addEventListener('sheetclosing', () => { cleanupQueueDrag(); if (state.actionView === 'recognition') cancelRecognition(); });
 $('discover-form').addEventListener('submit', searchMusic);
 $('discover-query').addEventListener('input', updateDiscoverInput);
 $('close-notice').addEventListener('click', () => { $('notice').hidden = true; });
@@ -1389,6 +1786,8 @@ setInterval(() => {
   state.reporter?.progress();
 }, 5000);
 window.addEventListener('pagehide', () => {
+  recordResume(true); state.sync?.flush({ keepalive: true }); cancelRecognition(); cleanupQueueDrag();
+  if (state.actionView === 'recognition') closeSheet($('action-dialog'), { immediate: true });
   transport.keepalive = true;
   if (state.audio) {
     state.reporter?.sample(state.audio.currentTime, state.audio.playbackRate);
@@ -1396,6 +1795,7 @@ window.addEventListener('pagehide', () => {
   }
 });
 window.addEventListener('pageshow', () => {
+  if (state.csrf) state.sync?.refresh();
   transport.keepalive = false;
   if (state.audio && !state.audio.paused && state.audio.readyState >= 3) state.reporter?.playing(state.audio.currentTime);
 });

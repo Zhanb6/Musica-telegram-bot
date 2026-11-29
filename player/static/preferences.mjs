@@ -1,8 +1,12 @@
 // Explicit requests and the automatic library/playlist context are separate.
+export const PREFERENCE_LIMIT = 500;
 export function validatePreferences(value, tracks) {
   const valid = new Set(tracks.filter(track => track.supported !== false).map(track => track.id));
   const identities = list => (Array.isArray(list) ? list : []).filter(id => typeof id === 'string' && valid.has(id));
-  const context = [...new Set(identities(value?.context))];
+  const allContext = [...new Set(identities(value?.context))];
+  const anchor = Math.max(0, allContext.indexOf(value?.contextTrack));
+  const start = Math.min(anchor, Math.max(0, allContext.length - PREFERENCE_LIMIT));
+  const context = allContext.slice(start, start + PREFERENCE_LIMIT);
   return {
     queue: identities(value?.queue),
     context,
