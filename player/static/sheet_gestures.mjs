@@ -1,3 +1,5 @@
+import { lockDialogScroll, abandonDialogScroll } from './modal_scroll.mjs';
+
 const sheetAnimations = new WeakMap();
 const reducedMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
 
@@ -13,7 +15,8 @@ export function openSheet(dialog) {
   const wasClosing = sheetAnimations.get(dialog)?.closing;
   if (dialog.open && !wasClosing) return;
   cancelSheetAnimation(dialog);
-  if (!dialog.open) dialog.showModal();
+  lockDialogScroll(dialog);
+  if (!dialog.open) { try { dialog.showModal(); } catch (error) { abandonDialogScroll(dialog); throw error; } }
   if (reducedMotion() || !dialog.animate) return;
   const animation = dialog.animate([{ opacity: 0, transform: 'translateY(48px)' }, { opacity: 1, transform: 'translateY(0)' }], { duration: 200, easing: 'cubic-bezier(.2,.8,.2,1)' });
   sheetAnimations.set(dialog, { animation, closing: false });

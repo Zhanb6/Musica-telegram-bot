@@ -34,89 +34,57 @@ test('touch edge gesture allows row but blocks vertical/cancel/input gestures an
   const nextClick = { detail: 1 }; handlers.click(nextClick);
 });
 
-test('shared app back prioritizes top dialog, nested artist/playlist then visited root and preserves playback', async () => {
-  const source = await readFile(new URL('../player/static/app.js', import.meta.url), 'utf8');
-  const functions = source.slice(source.indexOf('function canGoBack('), source.indexOf("$('back-to-artists').addEventListener"));
-  const audio = { paused: false };
-  const preferences = { queue: ['pending'], context: ['a', 'b'] };
-  const state = { tab: 'artists', selectedArtist: 'Artist', artistListScrollY: 210, selectedPlaylist: 'list', playlistListScrollY: 100, audio, preferences };
-  const navigationHistory = [{ tab: 'discover', artist: null, playlist: null, x: 0, y: 50 }];
-  const calls = [];
-  let sheet = { name: 'top' };
-  const context = vm.createContext({ state, navigationHistory, topSheet: () => sheet, closeSheet: dialog => { calls.push(['close', dialog]); sheet = null; },
-    renderLibrary() {}, renderPlaylists() {}, switchTab: (tab, options) => { state.tab = tab; calls.push(['tab', tab, options.remember]); },
-    requestAnimationFrame: callback => callback(), window: { scrollTo: position => calls.push(['scroll', position.top]) },
-  });
-  vm.runInContext(functions, context);
-  context.goBack(); assert.equal(state.selectedArtist, 'Artist'); assert.equal(calls[0][0], 'close');
-  context.goBack(); assert.equal(state.selectedArtist, null); assert.deepEqual(calls.at(-1), ['scroll', 210]);
-  state.tab = 'playlists'; context.goBack(); assert.equal(state.selectedPlaylist, null); assert.deepEqual(calls.at(-1), ['scroll', 100]);
-  context.goBack(); assert.equal(state.tab, 'discover'); assert.equal(navigationHistory.length, 0); assert.deepEqual(calls.at(-1), ['scroll', 50]);
-  assert.equal(state.audio, audio); assert.equal(state.preferences, preferences); assert.equal(context.canGoBack(), false);
-});
-
-for (const kind of ['artists', 'playlists']) {
-  test(`real navigation snapshots restore each ${kind} visit's own list origin`, async () => {
-    const source = await readFile(new URL('../player/static/app.js', import.meta.url), 'utf8');
-    const navigation = source.slice(source.indexOf('function switchTab('), source.indexOf('\nfunction updateTelegramInsets('));
-    const back = source.slice(source.indexOf('function canGoBack('), source.indexOf("$('back-to-artists').addEventListener"));
-    const selection = kind === 'artists' ? 'selectedArtist' : 'selectedPlaylist';
-    const origin = kind === 'artists' ? 'artistListScrollY' : 'playlistListScrollY';
-    const audio = { paused: false };
-    const preferences = { queue: ['pending'], context: ['a', 'b'] };
-    const state = { tab: kind, selectedArtist: null, selectedPlaylist: null, artistListScrollY: 0, playlistListScrollY: 0, audio, preferences, [selection]: 'A', [origin]: 200 };
-    const history = [];
-    const scrolls = [];
-    const window = { scrollX: 12, scrollY: 100, scrollTo(position) { if (position.left !== undefined) this.scrollX = position.left; if (position.top !== undefined) this.scrollY = position.top; scrolls.push(this.scrollY); } };
-    const context = vm.createContext({ state, navigationHistory: history, compactSearchRestore: null, window, telegram: null,
-      document: { querySelectorAll: () => [] }, $: () => ({}), topSheet: () => null,
-      renderLibrary() {}, renderPlaylists() {}, loadStats() {}, requestAnimationFrame: callback => callback(),
-    });
-    vm.runInContext(navigation + back, context);
-    context.switchTab('library');
-    // The earlier entry owns its origin even if later state changes overwrite the globals.
-    state[origin] = 700; window.scrollY = 70;
-    context.goBack();
-    assert.equal(window.scrollY, 100);
-    assert.equal(state[selection], 'A');
-    context.goBack();
-    assert.equal(window.scrollY, 200);
-    assert.equal(state[selection], null);
-    assert.equal(state[origin], 200);
-    assert.equal(state.audio, audio);
-    assert.equal(state.preferences, preferences);
-    assert.deepEqual(preferences.queue, ['pending']);
-  });
-}
-
-test('restoring an older navigation entry defaults omitted list origins safely', async () => {
-  const source = await readFile(new URL('../player/static/app.js', import.meta.url), 'utf8');
-  const back = source.slice(source.indexOf('function canGoBack('), source.indexOf("$('back-to-artists').addEventListener"));
-  const state = { tab: 'discover', selectedArtist: null, selectedPlaylist: null, artistListScrollY: 700, playlistListScrollY: 800 };
-  const context = vm.createContext({ state, navigationHistory: [{ tab: 'artists', artist: 'A', playlist: null, x: 0, y: 100 }], topSheet: () => null,
-    switchTab: tab => { state.tab = tab; }, requestAnimationFrame: callback => callback(), window: { scrollTo() {} },
-  });
-  vm.runInContext(back, context); context.goBack();
-  assert.equal(state.artistListScrollY, 0); assert.equal(state.playlistListScrollY, 0);
-});
-
-test('revisiting roots collapses cycles so Back always exhausts after tab cycling', async () => {
-  const source = await readFile(new URL('../player/static/app.js', import.meta.url), 'utf8');
-  const navigation = source.slice(source.indexOf('function switchTab('), source.indexOf('\nfunction updateTelegramInsets('));
-  const back = source.slice(source.indexOf('function canGoBack('), source.indexOf("$('back-to-artists').addEventListener"));
-  const state = { tab: 'artists', selectedArtist: null, selectedPlaylist: null, artistListScrollY: 0, playlistListScrollY: 0 };
-  const history = [];
-  const window = { scrollX: 0, scrollY: 0, scrollTo() {} };
-  const context = vm.createContext({ state, navigationHistory: history, compactSearchRestore: null, window, telegram: null,
-    document: { querySelectorAll: () => [] }, $: () => ({}), topSheet: () => null,
-    renderLibrary() {}, renderPlaylists() {}, loadStats() {}, requestAnimationFrame: callback => callback(),
+const source = await readFile(new URL('../player/static/app.js', import.meta.url), 'utf8');
+const navigation = source.slice(source.indexOf('function switchTab('), source.indexOf('\nfunction updateTelegramInsets('));
+const back = source.slice(source.indexOf('function leaveHiddenLibrary('), source.indexOf("$('back-to-artists').addEventListener"));
+function appContext(state, top = null) {
+  const nodes = new Map(); const $ = id => { if (!nodes.has(id)) nodes.set(id, { replaceChildren() {}, setAttribute() {} }); return nodes.get(id); };
+  const scrolls = [];
+  const context = vm.createContext({ state, $, telegram: null, compactSearchRestore: null,
+    topSheet: () => top, closeSheet: () => { top = null; }, pageScrollPosition: () => ({ x: 0, y: 400 }), scrollPageTo: position => scrolls.push(position.top),
+    document: { querySelectorAll: () => [], createDocumentFragment: () => ({ append() {} }) }, textElement() {}, renderLibrary() {}, renderPlaylists() {}, loadStats() {},
   });
   vm.runInContext(navigation + back, context);
-  for (let repeat = 0; repeat < 25; repeat++) for (const tab of ['library', 'discover', 'artists', 'playlists', 'stats', 'library']) context.switchTab(tab);
-  assert.equal(new Set(history.map(entry => entry.tab)).size, history.length);
-  assert.ok(history.length <= 4);
-  let clicks = 0;
-  while (context.canGoBack() && clicks < 10) { context.goBack(); clicks++; }
-  assert.ok(clicks <= 4); assert.equal(context.canGoBack(), false);
-  const tab = state.tab; context.goBack(); assert.equal(state.tab, tab);
+  return { context, nodes, $, scrolls };
+}
+
+test('shared back closes top dialog then nested parent, and stops at sibling roots', () => {
+  const audio = { paused: false }, preferences = { queue: ['pending'] };
+  const state = { tab: 'artists', selectedArtist: 'Artist', selectedPlaylist: 'list', artistListScrollY: 200, playlistListScrollY: 100, onlyHidden: false, audio, preferences };
+  const { context, scrolls } = appContext(state, { open: true });
+  context.goBack(); assert.equal(state.selectedArtist, 'Artist');
+  context.goBack(); assert.equal(state.selectedArtist, null); assert.equal(scrolls.at(-1), 200); assert.equal(context.canGoBack(), false);
+  state.tab = 'playlists'; context.goBack(); assert.equal(state.selectedPlaylist, null); assert.equal(scrolls.at(-1), 100);
+  context.goBack(); assert.equal(state.tab, 'playlists'); assert.equal(context.canGoBack(), false);
+  assert.equal(state.audio, audio); assert.equal(state.preferences, preferences);
+});
+
+test('100 sibling tab switches create no Back chain, including previously selected details', () => {
+  const state = { tab: 'artists', selectedArtist: 'Artist', selectedPlaylist: 'list', onlyHidden: false };
+  const { context } = appContext(state);
+  for (let index = 0; index < 100; index++) {
+    const tab = ['library', 'artists', 'discover', 'playlists', 'stats'][index % 5];
+    context.switchTab(tab, { root: true });
+    assert.equal(context.canGoBack(), false);
+    context.goBack(); assert.equal(state.tab, tab);
+  }
+  assert.equal(state.selectedArtist, null); assert.equal(state.selectedPlaylist, null);
+});
+
+test('Hidden is a child collection whose Back restores ordinary filters without touching music', () => {
+  const audio = { paused: false }, preferences = { queue: ['pending'] };
+  const state = { tab: 'library', onlyHidden: true, selectedArtist: null, selectedPlaylist: null, hiddenReturnFilters: { search: 'Saved query', artist: 'Artist', favorites: true }, audio, preferences };
+  const { context, $, scrolls } = appContext(state);
+  assert.equal(context.canGoBack(), true); context.goBack();
+  assert.equal(state.onlyHidden, false); assert.equal($('search').value, 'Saved query'); assert.equal($('artist-filter').value, 'Artist');
+  assert.equal(state.onlyFavorites, true); assert.equal(context.canGoBack(), false); assert.equal(scrolls.at(-1), 0);
+  assert.equal(state.audio, audio); assert.equal(state.preferences, preferences);
+});
+
+test('a missing playlist selection is cleared and cannot leave a phantom Back button', () => {
+  const state = { tab: 'playlists', playlists: [], selectedPlaylist: 'missing', selectedArtist: null, onlyHidden: false };
+  const { context, $ } = appContext(state);
+  const playlists = source.slice(source.indexOf('function renderPlaylists('), source.indexOf('\nfunction openQueue('));
+  vm.runInContext(playlists, context); context.renderPlaylists();
+  assert.equal(state.selectedPlaylist, null); assert.equal($('playlist-content').hidden, true); assert.equal($('page-back').hidden, true); assert.equal(context.canGoBack(), false);
 });

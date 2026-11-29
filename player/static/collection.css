@@ -245,3 +245,9 @@ body.keyboard-open #bottom-nav {display:none;}
 @media(max-height:430px) and (orientation:landscape) {.full-player .details-body {position:absolute;left:20px;top:68px;bottom:20px;width:26%;padding:0;}.full-player-art {width:min(100cqw,100cqh,190px);height:min(100cqw,100cqh,190px);}.full-player .full-transport {margin-top:auto;margin-left:29%;padding-bottom:5px;}.full-metadata {padding:0 5px 3px;}.full-metadata #detail-title {max-height:2.7em;font-size:18px;}.full-metadata #detail-artist {max-height:1.5em;font-size:12px;}.full-transport .full-playback-controls {margin:0;}.full-player .full-transport .full-seek {margin-top:0;}.full-transport .player-utilities {min-height:44px;}}
 
 .full-player .details-body .output-status {position:absolute;bottom:8px;left:8px;right:8px;max-height:calc(100% - 16px);overflow:auto;margin:0;padding:10px;border:1px solid var(--border);border-radius:8px;background:#202020f5;color:var(--text);font-size:12px;line-height:1.45;}
+.collection-art.cover-collage {grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));gap:0;overflow:hidden;}
+.collection-art.artist-cover {display:grid;overflow:hidden;}
+.collection-art .collection-tile {width:100%;height:100%;min-width:0;min-height:0;border-radius:0;font-size:20px;}
+.collection-art.single-cover .collection-tile {grid-column:1/-1;grid-row:1/-1;}
+.collection-art.artist-cover .collection-tile {font-size:38px;}
+.track-details {overscroll-behavior:contain;}

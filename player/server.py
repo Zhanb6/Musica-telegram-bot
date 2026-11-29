@@ -122,6 +122,13 @@ async def library(request):
     return web.json_response({"tracks": tracks, "artist_topics": topics, "user": json.loads(session["user_json"])})
 
 
+async def visibility(request):
+    data = await body(request)
+    result = await asyncio.to_thread(request.app[STATE]["store"].visibility, request[SESSION]["user_id"],
+                                     data.get("track_id"), data.get("hidden"))
+    return web.json_response(result)
+
+
 async def media(request):
     state = request.app[STATE]
     track = await asyncio.to_thread(state["store"].track, request[SESSION]["user_id"], request.match_info["track_id"])
@@ -225,6 +232,7 @@ def create_app(config: Config, *, store=None, downloader=None, catalog=None):
     app.cleanup_ctx.append(lifespan)
     app.router.add_post("/api/auth", auth)
     app.router.add_get("/api/library", library)
+    app.router.add_post("/api/library/visibility", visibility)
     app.router.add_get("/api/media/{track_id}", media)
     app.router.add_post("/api/playback/start", start)
     app.router.add_post("/api/playback/event", event)

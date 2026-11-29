@@ -52,6 +52,10 @@ class Store:
                 CREATE TABLE IF NOT EXISTS player_playlist_items (
                     playlist_id TEXT NOT NULL, track_id TEXT NOT NULL, position INTEGER NOT NULL,
                     PRIMARY KEY (playlist_id, track_id));
+                CREATE TABLE IF NOT EXISTS player_hidden_tracks (
+                    user_id INTEGER NOT NULL, track_id TEXT NOT NULL,
+                    hidden INTEGER NOT NULL CHECK (hidden IN (0, 1)),
+                    PRIMARY KEY (user_id, track_id));
             """)
 
     def connect(self):
@@ -99,11 +103,13 @@ class Store:
                 for track in tracks if track["audio_file_id"]]
         with closing(self.connect()) as db:
             rows = db.execute("SELECT video_id,song_key,favorite,sent_at FROM sent_tracks WHERE chat_id=?", (user_id,)).fetchall()
+            hidden_ids = {row[0] for row in db.execute("SELECT track_id FROM player_hidden_tracks WHERE user_id=? AND hidden=1", (user_id,))}
         metadata = {row["video_id"]: row for row in rows}
         favorite_keys = {row["song_key"] for row in rows if row["favorite"] and row["song_key"]}
         for track in result:
             row = metadata[track["id"]]
             track["favorite"] = bool(row["favorite"] or row["song_key"] in favorite_keys)
+            track["hidden"] = track["id"] in hidden_ids
             try:
                 track["added_at"] = datetime.fromisoformat(row["sent_at"]).replace(tzinfo=timezone.utc).isoformat()
             except (ValueError, TypeError):
@@ -115,6 +121,20 @@ class Store:
         if result is None:
             raise PlayerError(404, "not_found", "Эта песня не найдена в вашей MP3-библиотеке.")
         return result
+
+    def visibility(self, user_id: int, track_id: str, hidden: bool):
+        if not isinstance(track_id, str) or type(hidden) is not bool:
+            raise PlayerError(400, "invalid_visibility", "Выберите песню и состояние скрытия.")
+        self.track(user_id, track_id)
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM sent_tracks WHERE chat_id=? AND video_id=? AND audio_file_id IS NOT NULL",
+                          (user_id, track_id)).fetchone() is None:
+                raise PlayerError(404, "not_found", "Песня не найдена в вашей MP3-библиотеке.")
+            db.execute("INSERT INTO player_hidden_tracks(user_id,track_id,hidden) VALUES(?,?,?) "
+                       "ON CONFLICT(user_id,track_id) DO UPDATE SET hidden=excluded.hidden",
+                       (user_id, track_id, int(hidden)))
+        return {"track_id": track_id, "hidden": hidden}
 
     def artist_topics(self, user_id: int, artists: set[str]):
         """Join owned library group names to saved topic keys, including legacy aliases."""

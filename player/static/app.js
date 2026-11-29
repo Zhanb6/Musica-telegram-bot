@@ -1,6 +1,7 @@
+import { pageScrollPosition, scrollPageTo } from './modal_scroll.mjs';
 import { bindBackGesture } from './navigation.mjs';
 import { bindSheetGestures, openSheet, closeSheet } from './sheet_gestures.mjs';
-import { youtubeCover } from './artwork.mjs';
+import { youtubeCover, collectionCovers } from './artwork.mjs';
 import { PlaybackReporter, SerialTransport } from './telemetry.mjs';
 import { previewPlayback } from './preview.mjs';
 import { keyboardViewport, keyboardEditorFrame } from './viewport.mjs';
@@ -11,13 +12,12 @@ import { validatePreferences, nextPlayback, consumeQueuedRequest, queueRequestIs
 const $ = id => document.getElementById(id);
 const telegram = window.Telegram?.WebApp;
 const BOT_LAUNCH_URL = 'https://t.me/Musica_Downloadbot?start=player';
-const navigationHistory = [];
 const state = {
   csrf: null, sessionGeneration: 0, tracks: [], filtered: [], collectionTracks: [], tab: 'artists', period: '7d',
   current: null, currentFromQueue: false, audio: null, reporter: null, detachAudio: null, generation: 0,
   seeking: false, seekTarget: null, statsRequest: 0,
   userId: null, preferences: { queue: [], context: [], contextTrack: null, shuffle: false, repeat: 'off', sort: 'recent' },
-  selectedArtist: null, artistListScrollY: 0, playlistListScrollY: 0, artistTopics: new Map(), preview: null, previewContext: [], previewFollowsCurrent: false, actionView: null, queueRevision: 0, favorites: new Set(), onlyFavorites: false, playlists: [], selectedPlaylist: null, searchRequest: 0, searchQuery: '', searchResults: [], searchRecents: [], searchFlight: null, musicIntent: 0, addJobs: new Map(),
+  selectedArtist: null, artistListScrollY: 0, playlistListScrollY: 0, artistTopics: new Map(), preview: null, previewContext: [], previewFollowsCurrent: false, actionView: null, queueRevision: 0, favorites: new Set(), onlyFavorites: false, onlyHidden: false, hiddenReturnFilters: null, visibilityJobs: new Map(), playlists: [], selectedPlaylist: null, searchRequest: 0, searchQuery: '', searchResults: [], searchRecents: [], searchFlight: null, musicIntent: 0, addJobs: new Map(),
 };
 
 function icon(name) {
@@ -173,7 +173,8 @@ function renderLibrary() {
   const search = $('search').value.trim().toLocaleLowerCase('ru');
   const artist = $('artist-filter').value;
   state.filtered = state.tracks.filter(track => (
-    (!artist || track.artist === artist)
+    (state.onlyHidden ? track.hidden === true : track.hidden !== true)
+    && (!artist || track.artist === artist)
     && (!state.onlyFavorites || state.favorites.has(track.id))
     && (!search || `${track.title} ${track.artist} ${track.performer || ''}`.toLocaleLowerCase('ru').includes(search))
   ));
@@ -203,7 +204,7 @@ function renderLibrary() {
     if (state.artistTopics.has(group.name)) copy.append(textElement('span', 'artist-topic-badge', 'Тема в Telegram'));
     card.append(art, copy, icon('arrow'));
     card.setAttribute('aria-label', `Открыть артиста: ${group.name}, ${group.tracks.length} ${plural(group.tracks.length, ['песня', 'песни', 'песен'])}`);
-    card.addEventListener('click', () => { state.artistListScrollY = window.scrollY; state.selectedArtist = group.id; renderLibrary(); $('artist-detail').scrollIntoView({ block: 'start', behavior: 'instant' }); });
+    card.addEventListener('click', () => { state.artistListScrollY = pageScrollPosition().y; state.selectedArtist = group.id; renderLibrary(); $('artist-detail').scrollIntoView({ block: 'start', behavior: 'instant' }); });
     cards.append(card);
   }
   $('artist-browser').replaceChildren(cards);
@@ -224,6 +225,9 @@ function renderLibrary() {
   const filtered = state.tracks.length > 0;
   $('empty-title').textContent = state.onlyFavorites && !search && !artist ? 'Сохрани любимые песни' : filtered ? 'Ничего не нашлось' : 'Пока нет музыки';
   $('empty-message').textContent = state.onlyFavorites ? 'Переключись на «Песни», открой ··· и добавь любимые треки в избранное.' : filtered ? 'Измени поиск или сбрось фильтры, чтобы увидеть больше музыки.' : 'Найди и добавь первую песню во вкладке «Поиск».';
+  const hiddenEmpty = state.onlyHidden && !state.tracks.some(track => track.hidden);
+  $('empty-action').hidden = Boolean(hiddenEmpty);
+  if (hiddenEmpty) { $('empty-title').textContent = 'Нет скрытых песен'; $('empty-message').textContent = 'Скрой песню через меню ···. Здесь её можно будет вернуть.'; }
   const noTopics = artistTab && !state.artistTopics.size;
   if (noTopics) { $('empty-title').textContent = 'Пока нет тем артистов'; $('empty-message').textContent = 'Здесь будут артисты с темой в твоём Telegram. Все сохранённые песни доступны в разделе «Песни».'; }
   $('empty-action').replaceChildren(document.createTextNode(noTopics ? 'Открыть все песни ' : filtered ? 'Сбросить фильтры ' : 'Найти музыку '), icon('arrow'));
@@ -234,14 +238,41 @@ function renderCollectionHeader(showingArtists) {
   const favorite = state.onlyFavorites;
   const artist = state.tab === 'artists';
   $('collection-hero').classList.toggle('favorites-collection', favorite);
-  const title = artist && state.selectedArtist ? state.selectedArtist : showingArtists ? favorite ? 'Любимые артисты' : 'Артисты' : favorite ? 'Любимые треки' : 'Моя музыка';
+  $('hidden-filter').textContent = `Скрытые (${state.tracks.filter(track => track.hidden).length})`;
+  $('hidden-filter').setAttribute('aria-pressed', String(state.onlyHidden));
+  const title = state.onlyHidden ? 'Скрытые песни' : artist && state.selectedArtist ? state.selectedArtist : showingArtists ? favorite ? 'Любимые артисты' : 'Артисты' : favorite ? 'Любимые треки' : 'Моя музыка';
   $('library-title').textContent = title;
-  $('collection-kicker').textContent = favorite ? 'ИЗБРАННОЕ' : artist ? 'ТВОИ ТЕМЫ В TELEGRAM' : 'ТВОЯ КОЛЛЕКЦИЯ';
-  $('collection-art').replaceChildren(icon(favorite ? 'heart' : artist ? 'artists' : 'note'));
-  $('library-description').textContent = favorite ? 'Музыка, к которой хочется возвращаться.' : artist ? state.selectedArtist ? 'Песни из твоей темы в Telegram.' : 'Выбери артиста и найди своё звучание.' : 'Все сохранённые песни. Всегда рядом.';
+  $('collection-kicker').textContent = state.onlyHidden ? 'ТВОЯ КОЛЛЕКЦИЯ' : favorite ? 'ИЗБРАННОЕ' : artist ? 'ТВОИ ТЕМЫ В TELEGRAM' : 'ТВОЯ КОЛЛЕКЦИЯ';
+  renderCollectionArt(favorite, artist);
+  $('library-description').textContent = state.onlyHidden ? 'Их можно слушать или вернуть в библиотеку.' : favorite ? 'Музыка, к которой хочется возвращаться.' : artist ? state.selectedArtist ? 'Песни из твоей темы в Telegram.' : 'Выбери артиста и найди своё звучание.' : 'Все сохранённые песни. Всегда рядом.';
   const count = state.collectionTracks.length;
   $('library-count').textContent = `${count} ${plural(count, ['песня', 'песни', 'песен'])}`;
   renderCollectionPlayback();
+}
+
+function renderCollectionArt(favorite, artist) {
+  const element = $('collection-art');
+  const selected = artist && state.selectedArtist !== null;
+  const mode = favorite ? 'favorite' : selected ? 'artist' : artist ? 'overview' : 'collage';
+  const tracks = mode === 'artist'
+    ? collectionCovers(state.tracks.filter(track => !track.hidden), state.selectedArtist).slice(0, 1)
+    : mode === 'collage' ? collectionCovers(state.collectionTracks) : [];
+  const key = JSON.stringify([mode, selected ? state.selectedArtist : null, tracks.map(track => [track.id, track.artist])]);
+  if (element.dataset.collectionKey === key) return;
+  element.dataset.collectionKey = key;
+  element.classList.toggle('cover-collage', mode === 'collage');
+  element.classList.toggle('single-cover', tracks.length === 1);
+  element.classList.toggle('artist-cover', mode === 'artist');
+  if (mode === 'favorite' || mode === 'overview') { element.replaceChildren(icon(mode === 'favorite' ? 'heart' : 'artists')); return; }
+  const tiles = document.createDocumentFragment();
+  const count = mode === 'artist' || tracks.length === 1 ? 1 : 4;
+  for (let index = 0; index < count; index++) {
+    const tile = textElement('span', 'track-art collection-tile', ''); tile.setAttribute('aria-hidden', 'true');
+    if (tracks[index]) decorateTrackArt(tile, tracks[index]);
+    else { decorateArt(tile, mode === 'artist' ? state.selectedArtist : `Musica ${index}`); if (mode === 'collage') tile.textContent = 'm.'; }
+    tiles.append(tile);
+  }
+  element.replaceChildren(tiles);
 }
 
 function collectionIsCurrent() {
@@ -555,22 +586,15 @@ async function loadStats(flush = true) {
   }
 }
 
-function switchTab(tab, { remember = true } = {}) {
-  let returning = null;
-  if (remember && tab !== state.tab) {
-    const visited = navigationHistory.findIndex(entry => entry.tab === tab);
-    if (visited >= 0) {
-      returning = navigationHistory[visited]; navigationHistory.splice(visited);
-      state.selectedArtist = returning.artist; state.selectedPlaylist = returning.playlist;
-      state.artistListScrollY = returning.artistListScrollY || 0; state.playlistListScrollY = returning.playlistListScrollY || 0;
-    } else {
-      navigationHistory.push({ tab: state.tab, artist: state.selectedArtist, playlist: state.selectedPlaylist, artistListScrollY: state.artistListScrollY || 0, playlistListScrollY: state.playlistListScrollY || 0, x: window.scrollX, y: window.scrollY });
-      if (navigationHistory.length > 20) navigationHistory.shift();
-    }
+function switchTab(tab, { root = false } = {}) {
+  if (root) {
+    if (state.onlyHidden) leaveHiddenLibrary();
+    if (tab === 'artists') state.selectedArtist = null;
+    if (tab === 'playlists') state.selectedPlaylist = null;
   }
   compactSearchRestore = null;
   state.tab = tab;
-  window.scrollTo({ top: 0, behavior: 'instant' });
+  scrollPageTo({ top: 0, behavior: 'instant' });
   $('library-view').hidden = !['library', 'artists'].includes(tab);
   for (const name of ['discover', 'playlists', 'stats']) $(`${name}-view`).hidden = tab !== name;
   document.querySelectorAll('[data-tab]').forEach(button => {
@@ -582,7 +606,6 @@ function switchTab(tab, { remember = true } = {}) {
   if (tab === 'playlists') renderPlaylists();
   if (tab === 'library' || tab === 'artists') renderLibrary();
   syncBackButton();
-  if (returning) requestAnimationFrame(() => window.scrollTo({ left: returning.x, top: returning.y, behavior: 'instant' }));
 }
 
 function updateTelegramInsets() {
@@ -621,13 +644,13 @@ function updateKeyboardLayout() {
   document.documentElement.style.setProperty('--keyboard-editor-height', `${frame.maxHeight}px`);
   const compactSearch = frame.compact && editor?.closest('.search-field') ? editor : null;
   if (compactSearchEditor && compactSearchEditor !== compactSearch) compactSearchEditor.classList.remove('compact-search-input');
-  if (compactSearch && !compactSearchRestore) compactSearchRestore = { x: window.scrollX, y: window.scrollY, tab: state.tab, artist: state.selectedArtist };
+  if (compactSearch && !compactSearchRestore) compactSearchRestore = { x: pageScrollPosition().x, y: pageScrollPosition().y, tab: state.tab, artist: state.selectedArtist };
   compactSearchEditor = compactSearch;
   compactSearch?.classList.add('compact-search-input');
   $('action-dialog').classList.toggle('compact-editor', Boolean(frame.compact && editor?.closest('.name-form')));
   if (!keyboardOpen && compactSearchRestore) {
     const restore = compactSearchRestore; compactSearchRestore = null;
-    requestAnimationFrame(() => { if (state.tab === restore.tab && state.selectedArtist === restore.artist) window.scrollTo({ left: restore.x, top: restore.y, behavior: 'instant' }); });
+    requestAnimationFrame(() => { if (state.tab === restore.tab && state.selectedArtist === restore.artist) scrollPageTo({ left: restore.x, top: restore.y, behavior: 'instant' }); });
   }
   document.documentElement.style.setProperty('--visible-viewport-height', `${height}px`);
   document.documentElement.style.setProperty('--visible-viewport-top', `${top}px`);
@@ -643,7 +666,7 @@ function updateKeyboardLayout() {
     if (document.activeElement !== editor || !document.body.classList.contains('keyboard-open')) return;
     const rect = editor.getBoundingClientRect();
     const delta = rect.bottom > top + height - 16 ? rect.bottom - (top + height - 16) : rect.top < top + 16 ? rect.top - (top + 16) : 0;
-    if (Math.abs(delta) > 1) window.scrollBy({ top: delta, behavior: 'instant' });
+    if (Math.abs(delta) > 1) scrollPageTo({ top: pageScrollPosition().y + delta, behavior: 'instant' });
   });
 }
 
@@ -667,9 +690,10 @@ async function initialize() {
     const auth = await request('/api/auth', { initData: telegram.initData });
     if (authentication !== state.sessionGeneration) return;
     for (const [id, job] of state.addJobs) if (job.generation !== authentication) state.addJobs.delete(id);
+    for (const [id, job] of state.visibilityJobs) if (job.generation !== authentication) state.visibilityJobs.delete(id);
     state.csrf = auth.csrf;
     if (state.userId !== null && state.userId !== String(auth.user.id)) {
-      state.addJobs.clear(); noteMusicSelection(); state.searchResults = []; state.searchQuery = ''; state.searchRequest++; $('discover-query').value = '';
+      state.addJobs.clear(); state.visibilityJobs.clear(); state.onlyHidden = false; state.hiddenReturnFilters = null; noteMusicSelection(); state.searchResults = []; state.searchQuery = ''; state.searchRequest++; $('discover-query').value = '';
       state.detachAudio?.(); state.audio?.pause(); state.audio?.remove(); state.audio = null; state.reporter = null; state.current = null; state.preview = null; state.previewFollowsCurrent = false;
     }
     state.userId = String(auth.user.id);
@@ -737,7 +761,7 @@ async function refreshLibrary() {
   state.artistTopics = ownedArtistTopics(state.tracks, library.artist_topics);
   if (state.tracks.some(track => typeof track.favorite === 'boolean')) state.favorites = new Set(state.tracks.filter(track => track.favorite).map(track => track.id));
   const artistValue = $('artist-filter').value;
-  const artists = [...state.artistTopics.keys()].filter(artist => state.tracks.some(track => track.artist === artist)).sort((a, b) => a.localeCompare(b, 'ru'));
+  const artists = [...state.artistTopics.keys()].filter(artist => state.tracks.some(track => track.artist === artist && !track.hidden)).sort((a, b) => a.localeCompare(b, 'ru'));
   $('artist-filter').replaceChildren(new Option('Все песни', ''), ...artists.map(artist => new Option(artist, artist)));
   if (artists.includes(artistValue)) $('artist-filter').value = artistValue;
   $('library-count').textContent = String(state.tracks.length);
@@ -788,6 +812,7 @@ function openActions(title) {
 
 function openTrackActions(track, playlistId = null, queue = state.filtered) {
   const content = openActions(track.title);
+  state.actionView = 'track'; state.actionTrack = { id: track.id, playlistId, queue };
   const header = $('action-song');
   const art = textElement('span', 'track-art', ''); art.setAttribute('aria-hidden', 'true'); decorateTrackArt(art, track);
   const copy = textElement('span', 'action-song-copy', '');
@@ -798,6 +823,12 @@ function openTrackActions(track, playlistId = null, queue = state.filtered) {
     state.favorites = new Set(result.track_ids);
     renderLibrary(); renderPlaylists(); updateTrackDetails(); openTrackActions(track, playlistId, queue);
   }));
+  const owned = state.tracks?.find(item => item.id === track.id) || track;
+  const visibility = state.visibilityJobs?.get(track.id);
+  const visibilityButton = actionButton(visibility?.pending ? 'Сохраняем…' : owned.hidden ? 'Вернуть в библиотеку' : 'Скрыть песню', () => setTrackVisibility(owned, !owned.hidden));
+  visibilityButton.disabled = Boolean(visibility?.pending);
+  content.append(visibilityButton);
+  if (visibility?.error) content.append(textElement('p', 'action-error', visibility.error));
   if (track.supported !== false) content.append(actionButton('＋ Добавить в очередь', () => {
     noteMusicSelection();
     setManualQueue([...state.preferences.queue, track.id]);
@@ -872,7 +903,7 @@ function renderPlaylists() {
     button.classList.toggle('selected', playlist.id === state.selectedPlaylist);
     button.setAttribute('aria-pressed', String(playlist.id === state.selectedPlaylist));
     button.append(icon('list'), textElement('strong', '', playlist.name), textElement('span', 'secondary', `${playlist.track_ids.length} ${plural(playlist.track_ids.length, ['песня', 'песни', 'песен'])}`));
-    button.addEventListener('click', () => { state.playlistListScrollY = window.scrollY; state.selectedPlaylist = playlist.id; renderPlaylists(); $('playlist-content').scrollIntoView({ block: 'start', behavior: 'instant' }); });
+    button.addEventListener('click', () => { state.playlistListScrollY = pageScrollPosition().y; state.selectedPlaylist = playlist.id; renderPlaylists(); $('playlist-content').scrollIntoView({ block: 'start', behavior: 'instant' }); });
     fragment.append(button);
   }
   $('playlist-list').replaceChildren(fragment);
@@ -979,6 +1010,43 @@ function renderQueue() {
 
 }
 
+async function setTrackVisibility(track, hidden, { play = false } = {}) {
+  const intent = play ? noteMusicSelection() : null;
+  const owner = state.userId, generation = state.sessionGeneration, csrf = state.csrf;
+  const pending = state.visibilityJobs.get(track.id);
+  if (pending?.pending && pending.owner === owner && pending.generation === generation) {
+    if (play && pending.hidden === hidden) { pending.intent = intent; pending.play = true; }
+    return;
+  }
+  const entry = { owner, generation, csrf, hidden, play, intent, pending: true };
+  state.visibilityJobs.set(track.id, entry);
+  const current = () => state.userId === owner && state.sessionGeneration === generation && state.csrf === csrf && state.visibilityJobs.get(track.id) === entry;
+  const render = () => {
+    renderLibrary(); renderPlaylists(); renderDiscover();
+    const action = state.actionTrack;
+    if (state.actionView === 'track' && action?.id === track.id && $('action-dialog').open && !$('action-dialog').classList.contains('sheet-closing')) {
+      const owned = state.tracks.find(item => item.id === track.id);
+      if (owned) openTrackActions(owned, action.playlistId, action.queue);
+    }
+  };
+  render();
+  try {
+    const result = await request('/api/library/visibility', { track_id: track.id, hidden });
+    if (!current()) return;
+    if (result.track_id !== track.id || result.hidden !== hidden) throw new Error('Не удалось сохранить изменение. Попробуй ещё раз.');
+    state.tracks = state.tracks.map(item => item.id === track.id ? { ...item, hidden: result.hidden } : item);
+    entry.pending = false;
+    if (entry.play && state.musicIntent === entry.intent) {
+      const ready = state.tracks.find(item => item.id === track.id);
+      if (ready && ready.supported !== false) {
+        setContext([ready.id], false, ready.id);
+        if (state.current?.id === ready.id) { if (state.audio?.paused) togglePlay(); } else playTrack(ready);
+      }
+    }
+  } catch (error) { if (current()) entry.error = error.message; }
+  finally { entry.pending = false; if (current()) render(); }
+}
+
 function searchStorage() { try { return window.localStorage; } catch { return null; } }
 
 function renderSearchRecents() {
@@ -997,14 +1065,14 @@ function renderDiscover() {
   const content = document.createDocumentFragment();
   const query = state.searchQuery;
   const linkId = discoveryIdentity(query);
-  const owned = linkId ? state.tracks.filter(track => track.id === linkId) : localSearchTracks(state.tracks, query);
+  const owned = linkId ? state.tracks.filter(track => track.id === linkId && !track.hidden) : localSearchTracks(state.tracks, query);
   const ownedIds = new Set(owned.map(track => track.id));
   const results = [...state.searchResults];
   if (linkId && !results.some(result => result.id === linkId)) results.push({ id: linkId, url: `https://www.youtube.com/watch?v=${linkId}`, title: 'Песня по ссылке YouTube', artist: '' });
   for (const result of results) {
     const job = state.addJobs.get(result.id);
     const track = state.tracks.find(track => track.id === (job?.trackId || result.id));
-    if (track && !ownedIds.has(track.id)) { owned.push(track); ownedIds.add(track.id); }
+    if (track && !track.hidden && !ownedIds.has(track.id)) { owned.push(track); ownedIds.add(track.id); }
   }
   if (owned.length) {
     content.append(textElement('h2', 'search-section-title', 'В твоей библиотеке'));
@@ -1022,27 +1090,30 @@ function renderDiscover() {
     if (!result.id || seen.has(result.id)) return;
     seen.add(result.id);
     const job = state.addJobs.get(result.id);
-    if (state.tracks.some(track => track.id === (job?.trackId || result.id))) return;
+    const saved = state.tracks.find(track => track.id === (job?.trackId || result.id));
+    if (saved && !saved.hidden) return;
+    const display = saved || result;
+    const visibility = saved ? state.visibilityJobs.get(saved.id) : null;
     const row = document.createElement('article'); row.className = 'discovery-row'; row.dataset.importId = result.id;
     const select = textElement('button', 'discovery-select', ''); select.type = 'button';
-    const art = textElement('span', 'track-art', ''); art.setAttribute('aria-hidden', 'true'); decorateTrackArt(art, result);
+    const art = textElement('span', 'track-art', ''); art.setAttribute('aria-hidden', 'true'); decorateTrackArt(art, display);
     const copy = textElement('span', 'track-copy', '');
-    copy.append(textElement('span', 'track-title', result.title), textElement('span', 'track-performer', result.artist || 'YouTube'));
+    copy.append(textElement('span', 'track-title', display.title), textElement('span', 'track-performer', display.performer || display.artist || 'YouTube'));
     if (result.duration_seconds > 0) copy.append(textElement('span', 'secondary discovery-duration', clock(result.duration_seconds)));
-    const label = job?.active ? job.message : job?.error ? `Повторить · ${job.error}` : active ? 'Дождись добавления текущей песни' : 'Добавить и включить';
+    const label = saved?.hidden ? visibility?.pending ? 'Возвращаем…' : visibility?.error ? `Повторить · ${visibility.error}` : 'Скрыта · Вернуть и включить' : job?.active ? job.message : job?.error ? `Повторить · ${job.error}` : active ? 'Дождись добавления текущей песни' : 'Добавить и включить';
     copy.append(textElement('span', `discovery-play-label${job?.error ? ' import-error' : ''}`, label));
-    select.append(art, copy); select.disabled = Boolean(job?.active || (active && active.id !== result.id));
+    select.append(art, copy); select.disabled = saved?.hidden ? Boolean(visibility?.pending) : Boolean(job?.active || (active && active.id !== result.id));
     select.setAttribute('aria-label', `${label}: ${result.title} — ${result.artist || 'YouTube'}`);
     select.addEventListener('click', () => {
       const selection = window.getSelection?.();
       if (selection?.toString() && select.contains(selection.anchorNode)) return;
-      addMusic(result);
+      if (saved?.hidden) setTrackVisibility(saved, false, { play: true }); else addMusic(result);
     });
     row.append(select); content.append(row);
   };
   const pending = [...state.addJobs.values()].filter(job => job.active && !results.some(result => result.id === job.id));
   if (pending.length) { content.append(textElement('h2', 'search-section-title', 'Добавление')); pending.forEach(job => appendResult(job.result)); }
-  const remote = results.filter(result => !state.tracks.some(track => track.id === (state.addJobs.get(result.id)?.trackId || result.id)));
+  const remote = results.filter(result => !state.tracks.some(track => track.id === (state.addJobs.get(result.id)?.trackId || result.id) && !track.hidden));
   if (remote.length) { content.append(textElement('h2', 'search-section-title', linkId ? 'По ссылке' : 'В YouTube')); remote.forEach(appendResult); }
   $('discover-results').replaceChildren(content);
 }
@@ -1097,6 +1168,7 @@ async function addMusic(result) {
   const previous = state.addJobs.get(id);
   const saved = state.tracks.find(track => track.id === (previous?.trackId || id));
   if (saved) {
+    if (saved.hidden) { await setTrackVisibility(saved, false, { play: true }); return; }
     if (saved.supported === false) { renderDiscover(); return; }
     setContext([saved.id], false, saved.id);
     if (state.current?.id === saved.id) { if (state.audio?.paused) togglePlay(); } else playTrack(saved);
@@ -1154,8 +1226,17 @@ $('open-artist-topic').addEventListener('click', event => {
   if (typeof telegram?.openTelegramLink !== 'function') return;
   try { telegram.openTelegramLink(`https://t.me/Musica_Downloadbot/${threadId}`); event.preventDefault(); } catch {}
 });
+function leaveHiddenLibrary() {
+  const previous = state.hiddenReturnFilters;
+  state.onlyHidden = false; state.hiddenReturnFilters = null;
+  if (previous) {
+    $('search').value = previous.search; $('artist-filter').value = previous.artist;
+    state.onlyFavorites = previous.favorites; $('favorites-filter').setAttribute('aria-pressed', String(state.onlyFavorites));
+  }
+}
+
 function canGoBack() {
-  return Boolean(topSheet() || (state.tab === 'artists' && state.selectedArtist !== null) || (state.tab === 'playlists' && state.selectedPlaylist !== null) || navigationHistory.length);
+  return Boolean(topSheet() || (state.tab === 'artists' && state.selectedArtist !== null) || (state.tab === 'playlists' && state.selectedPlaylist !== null) || (state.tab === 'library' && state.onlyHidden));
 }
 
 function goBack() {
@@ -1163,18 +1244,13 @@ function goBack() {
   if (sheet) { closeSheet(sheet); return; }
   if (state.tab === 'artists' && state.selectedArtist !== null) {
     state.selectedArtist = null; renderLibrary();
-    window.scrollTo({ top: state.artistListScrollY, behavior: 'instant' }); return;
+    scrollPageTo({ top: state.artistListScrollY, behavior: 'instant' }); return;
   }
   if (state.tab === 'playlists' && state.selectedPlaylist !== null) {
     state.selectedPlaylist = null; renderPlaylists();
-    window.scrollTo({ top: state.playlistListScrollY || 0, behavior: 'instant' }); return;
+    scrollPageTo({ top: state.playlistListScrollY || 0, behavior: 'instant' }); return;
   }
-  const previous = navigationHistory.pop();
-  if (!previous) return;
-  state.selectedArtist = previous.artist; state.selectedPlaylist = previous.playlist;
-  state.artistListScrollY = previous.artistListScrollY || 0; state.playlistListScrollY = previous.playlistListScrollY || 0;
-  switchTab(previous.tab, { remember: false });
-  requestAnimationFrame(() => window.scrollTo({ left: previous.x, top: previous.y, behavior: 'instant' }));
+  if (state.tab === 'library' && state.onlyHidden) { leaveHiddenLibrary(); renderLibrary(); scrollPageTo({ top: 0, behavior: 'instant' }); }
 }
 
 function syncBackButton() {
@@ -1186,7 +1262,15 @@ function syncBackButton() {
 $('back-to-artists').addEventListener('click', goBack);
 $('back-to-playlists').addEventListener('click', goBack);
 $('page-back').addEventListener('click', goBack);
+$('hidden-filter').addEventListener('click', () => {
+  if (state.onlyHidden) { goBack(); return; }
+  state.hiddenReturnFilters = { search: $('search').value, artist: $('artist-filter').value, favorites: state.onlyFavorites };
+  state.onlyHidden = true; state.onlyFavorites = false; state.selectedArtist = null;
+  $('search').value = ''; $('artist-filter').value = ''; $('favorites-filter').setAttribute('aria-pressed', 'false');
+  switchTab('library');
+});
 $('favorites-filter').addEventListener('click', () => {
+  if (state.onlyHidden) { leaveHiddenLibrary(); state.onlyFavorites = false; }
   state.onlyFavorites = !state.onlyFavorites;
   $('favorites-filter').setAttribute('aria-pressed', String(state.onlyFavorites)); renderLibrary();
 });
@@ -1237,7 +1321,7 @@ $('empty-action').addEventListener('click', () => {
 });
 $('refresh-stats').addEventListener('click', () => loadStats());
 $('stats-to-library').addEventListener('click', () => switchTab('library'));
-document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => { if (button.dataset.tab === 'artists') state.selectedArtist = null; switchTab(button.dataset.tab); }));
+document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => { if (button.dataset.tab === 'artists') state.selectedArtist = null; switchTab(button.dataset.tab, { root: true }); }));
 document.querySelectorAll('[data-period]').forEach(button => button.addEventListener('click', () => {
   state.period = button.dataset.period;
   document.querySelectorAll('[data-period]').forEach(item => {

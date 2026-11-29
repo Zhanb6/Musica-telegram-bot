@@ -30,6 +30,7 @@ export function localSearchTracks(tracks, query) {
   const words = query.trim().toLocaleLowerCase('ru').split(/\s+/).filter(Boolean);
   if (query.trim().length < 2 || !words.length) return [];
   return tracks.filter(track => {
+    if (track.hidden === true) return false;
     const text = `${track.title} ${track.artist} ${track.performer || ''}`.toLocaleLowerCase('ru');
     return words.every(word => text.includes(word));
   });
