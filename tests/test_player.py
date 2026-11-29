@@ -241,6 +241,25 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await (await self.client.get("/api/library", headers=other)).json())["tracks"], [])
         self.assertEqual((await self.client.get("/api/media/video000071", headers=other)).status, 404)
 
+    async def test_cover_csp_only_allows_exact_youtube_image_host_across_response_types(self):
+        for path, headers, status in (("/", {}, 200), ("/static/app.js", {}, 200),
+                                      ("/api/library", self.headers, 200), ("/api/library", {}, 401),
+                                      ("/api/media/video000071", self.headers, 200)):
+            with self.subTest(path=path, status=status):
+                response = await self.client.get(path, headers=headers)
+                self.assertEqual(response.status, status)
+                directives = dict(part.strip().split(" ", 1) for part in response.headers["Content-Security-Policy"].split(";") if part.strip())
+                self.assertEqual(directives["img-src"].split(), ["'self'", "data:", "https://i.ytimg.com"])
+                for directive in ("default-src", "connect-src", "media-src", "style-src"):
+                    self.assertEqual(directives[directive], "'self'")
+                self.assertEqual(directives["script-src"], "'self' https://telegram.org")
+                self.assertEqual(directives["object-src"], "'none'")
+                self.assertEqual(directives["base-uri"], "'none'")
+                self.assertEqual(directives["frame-ancestors"], "'self' https://web.telegram.org https://*.telegram.org")
+                self.assertEqual(response.headers["Referrer-Policy"], "no-referrer")
+                self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+                await response.read()
+
     async def test_artist_topics_are_owned_actual_mappings_for_mp3_groups_only(self):
         bot.record_sent_track(42, "https://www.youtube.com/watch?v=video000073", "Bad", "Bad topic", self.store.path, file_id="bad-file")
         bot.record_sent_track(42, "https://www.youtube.com/watch?v=video000074", "Negative", "Negative topic", self.store.path, file_id="negative-file")

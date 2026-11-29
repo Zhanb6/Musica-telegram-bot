@@ -1,3 +1,5 @@
+import { bindSheetGestures } from './sheet_gestures.mjs';
+import { youtubeCover } from './artwork.mjs';
 import { PlaybackReporter, SerialTransport } from './telemetry.mjs';
 import { previewPlayback } from './preview.mjs';
 import { keyboardViewport, keyboardEditorFrame } from './viewport.mjs';
@@ -9,7 +11,7 @@ const $ = id => document.getElementById(id);
 const telegram = window.Telegram?.WebApp;
 const BOT_LAUNCH_URL = 'https://t.me/Musica_Downloadbot?start=player';
 const state = {
-  csrf: null, tracks: [], filtered: [], tab: 'artists', period: '7d',
+  csrf: null, tracks: [], filtered: [], collectionTracks: [], tab: 'artists', period: '7d',
   current: null, currentFromQueue: false, audio: null, reporter: null, detachAudio: null, generation: 0,
   seeking: false, seekTarget: null, statsRequest: 0,
   userId: null, preferences: { queue: [], context: [], contextTrack: null, shuffle: false, repeat: 'off', sort: 'recent' },
@@ -55,6 +57,20 @@ function decorateArt(element, artist) {
   for (const character of artist) hue = (hue * 31 + character.codePointAt(0)) % 360;
   element.style.setProperty('--art-hue', String(hue));
   element.textContent = [...artist.trim()].slice(0, 2).join('').toUpperCase() || '♪';
+}
+
+function decorateTrackArt(element, track, large = false) {
+  const key = JSON.stringify([track.id, track.artist, large]);
+  if (element.dataset.artKey === key) return;
+  decorateArt(element, track.artist);
+  element.dataset.artKey = key;
+  const url = youtubeCover(track.id, large);
+  if (!url) return;
+  const image = document.createElement('img');
+  image.className = 'art-image'; image.alt = ''; image.setAttribute('aria-hidden', 'true');
+  image.loading = large ? 'eager' : 'lazy'; image.decoding = 'async'; image.referrerPolicy = 'no-referrer';
+  image.addEventListener('error', () => image.remove(), { once: true });
+  image.src = url; element.append(image);
 }
 
 function notice(message) {
@@ -112,7 +128,7 @@ function trackRow(track, queue = state.filtered, playlistId = null, preserveOrde
   art.setAttribute('aria-label', `Открыть плеер: ${track.title}`);
   art.setAttribute('aria-haspopup', 'dialog');
   art.addEventListener('click', () => openFullPlayer(track, queue));
-  decorateArt(art, track.artist);
+  decorateTrackArt(art, track);
   const copy = document.createElement('div');
   copy.className = 'track-copy';
   const title = textElement('button', 'track-title track-preview-title', track.title);
@@ -173,7 +189,7 @@ function renderLibrary() {
   if (showingArtists) for (const group of groups) {
     const card = document.createElement('button');
     card.className = 'artist-card';
-    const art = textElement('span', 'track-art', ''); art.setAttribute('aria-hidden', 'true'); decorateArt(art, group.name);
+    const art = textElement('span', 'track-art', ''); art.setAttribute('aria-hidden', 'true'); decorateTrackArt(art, group.tracks[0]);
     const copy = textElement('span', 'artist-card-copy', '');
     copy.append(textElement('strong', 'artist-card-name', group.name), textElement('span', 'artist-card-count', `${group.tracks.length} ${plural(group.tracks.length, ['песня', 'песни', 'песен'])}`));
     if (state.artistTopics.has(group.name)) copy.append(textElement('span', 'artist-topic-badge', 'Тема в Telegram'));
@@ -185,7 +201,8 @@ function renderLibrary() {
   $('artist-browser').replaceChildren(cards);
   $('artist-browser').hidden = !showingArtists;
   $('artist-detail').hidden = !artistTab || state.selectedArtist === null;
-  $('library-title').textContent = artistTab ? 'Артисты' : 'Моя музыка';
+  state.collectionTracks = artistTab ? (state.selectedArtist !== null ? visibleTracks : artistTracks) : visibleTracks;
+  renderCollectionHeader(showingArtists);
   const threadId = state.artistTopics.get(state.selectedArtist);
   $('open-artist-topic').hidden = !threadId;
   if (threadId) $('open-artist-topic').href = `https://t.me/Musica_Downloadbot/${threadId}`;
@@ -202,6 +219,41 @@ function renderLibrary() {
   if (noTopics) { $('empty-title').textContent = 'Пока нет тем артистов'; $('empty-message').textContent = 'Здесь будут артисты с темой в твоём Telegram. Все сохранённые песни доступны в разделе «Песни».'; }
   $('empty-action').replaceChildren(document.createTextNode(noTopics ? 'Открыть все песни ' : filtered ? 'Сбросить фильтры ' : 'Найти музыку '), icon('arrow'));
 
+}
+
+function renderCollectionHeader(showingArtists) {
+  const favorite = state.onlyFavorites;
+  const artist = state.tab === 'artists';
+  $('collection-hero').classList.toggle('favorites-collection', favorite);
+  const title = artist && state.selectedArtist ? state.selectedArtist : showingArtists ? favorite ? 'Любимые артисты' : 'Артисты' : favorite ? 'Любимые треки' : 'Моя музыка';
+  $('library-title').textContent = title;
+  $('collection-kicker').textContent = favorite ? 'ИЗБРАННОЕ' : artist ? 'ТВОИ ТЕМЫ В TELEGRAM' : 'ТВОЯ КОЛЛЕКЦИЯ';
+  $('collection-art').replaceChildren(icon(favorite ? 'heart' : artist ? 'artists' : 'note'));
+  $('library-description').textContent = favorite ? 'Музыка, к которой хочется возвращаться.' : artist ? state.selectedArtist ? 'Песни из твоей темы в Telegram.' : 'Выбери артиста и найди своё звучание.' : 'Все сохранённые песни. Всегда рядом.';
+  const count = state.collectionTracks.length;
+  $('library-count').textContent = `${count} ${plural(count, ['песня', 'песни', 'песен'])}`;
+  renderCollectionPlayback();
+}
+
+function collectionIsCurrent() {
+  const ids = state.collectionTracks.filter(track => track.supported !== false).map(track => track.id);
+  return Boolean(state.current && ids.includes(state.current.id) && ids.length === state.preferences.context.length && ids.every(id => state.preferences.context.includes(id)));
+}
+
+function renderCollectionPlayback() {
+  const playing = collectionIsCurrent() && state.audio && !state.audio.paused && !state.audio.ended;
+  $('collection-play').replaceChildren(icon(playing ? 'pause' : 'play'), textElement('span', '', playing ? 'Пауза' : 'Играть'));
+  $('collection-play').setAttribute('aria-label', `${playing ? 'Пауза' : 'Играть'}: ${$('library-title').textContent}`);
+  $('collection-play').disabled = !state.collectionTracks.some(track => track.supported !== false);
+}
+
+function playCollection() {
+  if (collectionIsCurrent() && state.audio) { togglePlay(); return; }
+  const ids = state.collectionTracks.filter(track => track.supported !== false).map(track => track.id);
+  if (!ids.length) return;
+  setContext(ids, true);
+  const first = state.tracks.find(track => track.id === state.preferences.context[0]);
+  if (first) playTrack(first);
 }
 
 function renderPlaybackState() {
@@ -221,6 +273,7 @@ function renderPlaybackState() {
     }
   }
   updateTrackDetails();
+  renderCollectionPlayback();
 }
 
 function renderProgress() {
@@ -239,7 +292,9 @@ function renderProgress() {
 
 function measurePlayer() {
   const height = $('now-playing').hidden ? 0 : $('now-playing').getBoundingClientRect().height;
-  document.documentElement.style.setProperty('--player-height', `${height}px`);
+  const navigationHeight = $('bottom-nav').getBoundingClientRect().height;
+  document.documentElement.style.setProperty('--nav-height', `${navigationHeight}px`);
+  document.documentElement.style.setProperty('--player-height', `${height + navigationHeight}px`);
 }
 
 function setPlayerStatus(text, loading = false) {
@@ -344,7 +399,7 @@ function playTrack(track, fromQueue = false) {
   $('player-artist').textContent = track.performer || track.artist;
   $('show-track-details').setAttribute('aria-label', `Название и исполнитель целиком: ${track.title} — ${track.performer || track.artist}`);
   updateTrackDetails();
-  decorateArt($('player-art'), track.artist);
+  decorateTrackArt($('player-art'), track);
   $('now-playing').hidden = false;
   $('notice').hidden = true;
   setPlayerStatus('Загрузка аудио…', true);
@@ -375,6 +430,7 @@ function openFullPlayer(track, context = state.filtered) {
   $('output-status').hidden = true;
   updateTrackDetails();
   if (!$('track-details').open) $('track-details').showModal();
+  telegram?.BackButton?.show();
   $('full-player-body').scrollTop = 0;
   $('track-details').focus({ preventScroll: true });
 }
@@ -385,7 +441,8 @@ function updateTrackDetails() {
   const preview = previewPlayback(track, state.current, state.audio);
   $('detail-title').textContent = track.title;
   $('detail-artist').textContent = track.performer || track.artist;
-  decorateArt($('full-player-art'), track.artist);
+  decorateTrackArt($('full-player-art'), track, true);
+  $('track-details').style.setProperty('--player-hue', $('full-player-art').style.getPropertyValue('--art-hue'));
   $('detail-duration').textContent = preview.duration ? `Длительность · ${clock(preview.duration)}` : '';
   $('full-player-heading').textContent = preview.isCurrent ? 'СЕЙЧАС ИГРАЕТ' : 'ПРОСМОТР ПЕСНИ';
   $('full-play').replaceChildren(icon(preview.playing ? 'pause' : 'play'), textElement('span', '', preview.playing ? 'Пауза' : 'Играть'));
@@ -395,7 +452,9 @@ function updateTrackDetails() {
   $('full-next').disabled = !preview.isCurrent;
   $('output-device').disabled = !preview.isCurrent;
   const favorite = state.favorites.has(track.id);
-  $('full-favorite').textContent = favorite ? '♥ В избранном' : '♡ В избранное';
+  $('full-favorite').replaceChildren(icon('heart'));
+  $('full-favorite').classList.toggle('favorite', favorite);
+  $('full-favorite').setAttribute('aria-label', favorite ? 'Убрать из избранного' : 'Добавить в избранное');
   $('full-favorite').setAttribute('aria-pressed', String(favorite));
   renderFullProgress();
 }
@@ -616,8 +675,12 @@ function setManualQueue(ids) {
 
 function renderPreferences() {
   $('shuffle').setAttribute('aria-pressed', String(state.preferences.shuffle));
-  $('repeat').textContent = `Повтор: ${{off: 'выкл.', all: 'все', one: 'песня'}[state.preferences.repeat]}`;
-  $('repeat').setAttribute('aria-label', `${$('repeat').textContent}. Нажми, чтобы изменить режим`);
+  $('collection-shuffle').setAttribute('aria-pressed', String(state.preferences.shuffle));
+  const repeat = state.preferences.repeat;
+  $('repeat').replaceChildren(icon('repeat'));
+  if (repeat === 'one') $('repeat').append(textElement('span', 'repeat-one', '1'));
+  $('repeat').setAttribute('aria-pressed', String(repeat !== 'off'));
+  $('repeat').setAttribute('aria-label', `Повтор: ${{off: 'выключен', all: 'все песни', one: 'одна песня'}[repeat]}. Нажми, чтобы изменить режим`);
 }
 
 async function refreshLibrary() {
@@ -664,10 +727,10 @@ function actionError(message) {
 
 function openActions(title) {
   state.actionView = null; state.queueRevision++;
-  $('track-details').close();
   $('action-title').textContent = title;
   $('action-content').replaceChildren();
   if (!$('action-dialog').open) $('action-dialog').showModal();
+  telegram?.BackButton?.show();
   $('action-dialog').focus({ preventScroll: true });
   $('action-body').scrollTop = 0;
   return $('action-content');
@@ -679,7 +742,7 @@ function openTrackActions(track, playlistId = null) {
   content.append(actionButton(state.favorites.has(track.id) ? '♥ Убрать из избранного' : '♡ Добавить в избранное', async () => {
     const result = await request('/api/favorites', { track_id: track.id, favorite: !state.favorites.has(track.id) });
     state.favorites = new Set(result.track_ids);
-    renderLibrary(); renderPlaylists(); openTrackActions(track, playlistId);
+    renderLibrary(); renderPlaylists(); updateTrackDetails(); openTrackActions(track, playlistId);
   }));
   if (track.supported !== false) content.append(actionButton('＋ Добавить в очередь', () => {
     setManualQueue([...state.preferences.queue, track.id]);
@@ -947,7 +1010,14 @@ $('playlist-delete').addEventListener('click', () => {
   }));
   content.append(actionButton('Отмена', () => $('action-dialog').close()));
 });
-$('shuffle').addEventListener('click', () => { state.preferences.shuffle = !state.preferences.shuffle; if (state.preferences.shuffle) setContext(shuffledQueue(state.preferences.context, state.preferences.contextTrack), false, state.preferences.contextTrack); savePreferences(); renderPreferences(); });
+function toggleShuffle() {
+  state.preferences.shuffle = !state.preferences.shuffle;
+  if (state.preferences.shuffle) setContext(shuffledQueue(state.preferences.context, state.preferences.contextTrack), false, state.preferences.contextTrack);
+  savePreferences(); renderPreferences();
+}
+$('shuffle').addEventListener('click', toggleShuffle);
+$('collection-shuffle').addEventListener('click', toggleShuffle);
+$('collection-play').addEventListener('click', playCollection);
 $('repeat').addEventListener('click', () => { const modes = ['off', 'all', 'one']; state.preferences.repeat = modes[(modes.indexOf(state.preferences.repeat) + 1) % 3]; savePreferences(); renderPreferences(); });
 $('show-queue').addEventListener('click', openQueue);
 $('library-queue').addEventListener('click', openQueue);
@@ -1048,7 +1118,15 @@ window.addEventListener('pageshow', () => {
   transport.keepalive = false;
   if (state.audio && !state.audio.paused && state.audio.readyState >= 3) state.reporter?.playing(state.audio.currentTime);
 });
-new ResizeObserver(measurePlayer).observe($('now-playing'));
+const layoutObserver = new ResizeObserver(measurePlayer);
+layoutObserver.observe($('now-playing'));
+layoutObserver.observe($('bottom-nav'));
+const topSheet = () => [...document.querySelectorAll('dialog[open]')].at(-1);
+for (const dialog of [$('track-details'), $('action-dialog')]) {
+  bindSheetGestures(dialog, { isTop: () => topSheet() === dialog, canDrag: () => !document.activeElement?.matches('input:not([type="range"]):not([type="button"]):not([type="submit"]),textarea,select') });
+  dialog.addEventListener('close', () => { if (!topSheet()) telegram?.BackButton?.hide(); });
+}
+telegram?.BackButton?.onClick(() => topSheet()?.close());
 window.addEventListener('resize', updateKeyboardLayout);
 window.visualViewport?.addEventListener('resize', updateKeyboardLayout);
 window.visualViewport?.addEventListener('scroll', updateKeyboardLayout);
@@ -1060,7 +1138,7 @@ if (telegram) {
   telegram.expand();
   telegram.enableVerticalSwipes?.();
   if (telegram.isVersionAtLeast?.('8.0') && telegram.requestFullscreen) { try { telegram.requestFullscreen(); } catch {} }
-  try { telegram.setHeaderColor('#101714'); telegram.setBackgroundColor('#101714'); telegram.setBottomBarColor?.('#19231d'); } catch {}
+  try { telegram.setHeaderColor('#121212'); telegram.setBackgroundColor('#121212'); telegram.setBottomBarColor?.('#181818'); } catch {}
   telegram.onEvent('contentSafeAreaChanged', updateTelegramInsets);
   telegram.onEvent('safeAreaChanged', updateTelegramInsets);
   telegram.onEvent('fullscreenChanged', updateTelegramInsets);
