@@ -60,18 +60,21 @@ body.keyboard-open #bottom-nav {display:none;}
 #visible-count {font-size:11px;}
 .refresh-button {font-size:22px;color:#aaa;}
 .track-list {gap:0;}
-.track-row {display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:12px;padding:10px 0;border-bottom:0;align-items:center;}
+.track-row {display:grid;grid-template-columns:minmax(0,1fr) 44px;gap:0;padding:0;border-bottom:0;align-items:stretch;}
 .track-art {position:relative;isolation:isolate;overflow:hidden;width:52px;height:52px;border-radius:4px;font-size:19px;letter-spacing:-.7px;box-shadow:none;}
 .art-image {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:inherit;}
 .track-copy {gap:3px;}
 .track-title {font-size:16px;line-height:1.4;font-weight:600;letter-spacing:-.15px;color:#fff;}
 .track-performer {font-size:13px;line-height:1.45;color:#a7a7a7;}
 .track-row.current .track-title {color:var(--accent);}
-.track-action {height:44px;min-height:44px;padding:8px 12px;border:1px solid #434343;border-radius:100px;background:none;color:#fff;font-size:12px;gap:5px;}
+.track-action.track-main {display:grid;grid-template-columns:48px minmax(0,1fr);gap:12px;align-items:center;justify-items:stretch;justify-content:stretch;width:100%;height:auto;min-width:0;min-height:64px;padding:8px 8px 8px 0;border:0;border-radius:4px;background:none;color:#fff;text-align:left;font:inherit;touch-action:pan-y pinch-zoom;}
+.track-main .track-art {width:48px;height:48px;}
+.track-main .track-copy {display:flex;flex-direction:column;min-width:0;}
+.track-main:disabled {opacity:.5;}
 .track-action .icon {width:18px;height:18px;}
-.track-row.current .track-action {background:var(--accent);border-color:var(--accent);color:#071c0e;}
+.track-row.current .track-action {background:none;color:inherit;}
 .row-controls {gap:3px;}
-.row-more {color:#a3a3a3;}
+.row-more {align-self:stretch;width:44px;height:auto;min-height:44px;color:#a3a3a3;border-radius:4px;}
 .favorite-label {font-size:10px;color:var(--accent);}
 #library-view:has(.favorites-collection) .favorite-label {display:none;}
 .artist-browser {gap:4px;margin-top:8px;}
@@ -167,9 +170,7 @@ body.keyboard-open #bottom-nav {display:none;}
 .full-transport .output-status {font-size:12px;margin:9px 0;}
 .sheet-dragging {transition:none!important;will-change:transform;}
 @media(max-width:500px) {
-  .track-row {grid-template-columns:48px minmax(0,1fr);gap:4px 12px;align-items:start;}
-  .track-row>.track-art {grid-row:1 / span 2;width:48px;height:48px;}
-  .track-row .row-controls {grid-column:2;flex-direction:row;justify-content:flex-start;gap:3px;}
+  .track-row {grid-template-columns:minmax(0,1fr) 44px;}
   .artist-card .track-art {width:54px;height:54px;}
   .player-art {display:grid;}
 }

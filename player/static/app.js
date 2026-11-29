@@ -124,40 +124,41 @@ function trackRow(track, queue = state.filtered, playlistId = null, preserveOrde
   const row = document.createElement('article');
   row.className = `track-row${track.id === state.current?.id ? ' current' : ''}`;
   row.dataset.trackId = track.id;
-  const art = textElement('button', 'track-art preview-art', '');
-  art.setAttribute('aria-label', `Открыть плеер: ${track.title}`);
-  art.setAttribute('aria-haspopup', 'dialog');
-  art.addEventListener('click', () => openFullPlayer(track, queue));
-  decorateTrackArt(art, track);
-  const copy = document.createElement('div');
-  copy.className = 'track-copy';
-  const title = textElement('button', 'track-title track-preview-title', track.title);
-  title.setAttribute('aria-label', `Открыть плеер: ${track.title}`); title.setAttribute('aria-haspopup', 'dialog');
-  title.addEventListener('click', () => openFullPlayer(track, queue));
-  copy.append(title);
-  copy.append(textElement('span', 'track-performer', track.performer || track.artist));
-  if (state.favorites.has(track.id)) copy.append(textElement('span', 'favorite-label', '♥ Избранное'));
-  const controls = document.createElement('div');
-  controls.className = 'row-controls';
   const play = document.createElement('button');
-  play.className = 'track-action';
-  const playing = track.id === state.current?.id && state.audio && !state.audio.paused;
-  play.setAttribute('aria-label', `${playing ? 'Пауза' : 'Играть'}: ${track.title} — ${track.performer || track.artist}`);
-  play.append(icon(playing ? 'pause' : 'play'), textElement('span', '', playing ? 'Пауза' : 'Играть'));
+  play.type = 'button'; play.className = 'track-action track-main';
+  const playing = track.id === state.current?.id && state.audio && !state.audio.paused && !state.audio.ended;
+  play.setAttribute('aria-label', `${playing ? 'Играет' : 'Играть'}: ${track.title} — ${track.performer || track.artist}`);
+  play.setAttribute('aria-pressed', String(Boolean(playing)));
   play.disabled = track.supported === false;
+  const art = textElement('span', 'track-art', '');
+  art.setAttribute('aria-hidden', 'true'); decorateTrackArt(art, track);
+  const copy = textElement('span', 'track-copy', '');
+  copy.append(textElement('span', 'track-title track-preview-title', track.title));
+  copy.append(textElement('span', 'track-performer', track.performer || track.artist));
   if (track.supported === false) copy.append(textElement('span', 'unavailable-label', track.reason || 'Аудио пока недоступно'));
-  play.addEventListener('click', () => {
-    if (state.current?.id === track.id) togglePlay();
+  play.append(art, copy);
+  let pointer = null;
+  play.addEventListener('pointerdown', event => {
+    pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
+  });
+  play.addEventListener('pointermove', event => {
+    if (pointer?.id === event.pointerId && Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > 10) pointer.moved = true;
+  });
+  play.addEventListener('pointercancel', () => { if (pointer) pointer.moved = true; });
+  play.addEventListener('click', event => {
+    const moved = pointer?.moved; pointer = null;
+    const selection = window.getSelection?.();
+    if ((event.detail !== 0 && moved) || (selection?.toString() && play.contains(selection.anchorNode))) return;
+    if (state.current?.id === track.id) { if (state.audio?.paused) togglePlay(); }
     else { setContext(queue.map(item => item.id), !preserveOrder, track.id); playTrack(track); }
   });
   const more = document.createElement('button');
-  more.className = 'icon-button row-more';
+  more.type = 'button'; more.className = 'icon-button row-more';
   more.setAttribute('aria-label', `Действия: ${track.title}`);
   more.setAttribute('aria-haspopup', 'dialog');
   more.append(icon('more'));
-  more.addEventListener('click', () => openTrackActions(track, playlistId));
-  controls.append(play, more);
-  row.append(art, copy, controls);
+  more.addEventListener('click', () => openTrackActions(track, playlistId, queue));
+  row.append(play, more);
   return row;
 }
 
@@ -268,8 +269,8 @@ function renderPlaybackState() {
     if (button && !button.disabled) {
       const track = state.tracks.find(item => item.id === row.dataset.trackId);
       if (!track) continue;
-      button.replaceChildren(icon(current && playing ? 'pause' : 'play'), textElement('span', '', current && playing ? 'Пауза' : 'Играть'));
-      button.setAttribute('aria-label', `${current && playing ? 'Пауза' : 'Играть'}: ${track.title} — ${track.performer || track.artist}`);
+      button.setAttribute('aria-pressed', String(Boolean(current && playing)));
+      button.setAttribute('aria-label', `${current && playing ? 'Играет' : 'Играть'}: ${track.title} — ${track.performer || track.artist}`);
     }
   }
   updateTrackDetails();
@@ -736,18 +737,19 @@ function openActions(title) {
   return $('action-content');
 }
 
-function openTrackActions(track, playlistId = null) {
+function openTrackActions(track, playlistId = null, queue = state.filtered) {
   const content = openActions(track.title);
   content.append(textElement('p', 'secondary', track.performer || track.artist));
   content.append(actionButton(state.favorites.has(track.id) ? '♥ Убрать из избранного' : '♡ Добавить в избранное', async () => {
     const result = await request('/api/favorites', { track_id: track.id, favorite: !state.favorites.has(track.id) });
     state.favorites = new Set(result.track_ids);
-    renderLibrary(); renderPlaylists(); updateTrackDetails(); openTrackActions(track, playlistId);
+    renderLibrary(); renderPlaylists(); updateTrackDetails(); openTrackActions(track, playlistId, queue);
   }));
   if (track.supported !== false) content.append(actionButton('＋ Добавить в очередь', () => {
     setManualQueue([...state.preferences.queue, track.id]);
     openQueue();
   }));
+  content.append(actionButton('Открыть плеер', () => { $('action-dialog').close(); openFullPlayer(track, queue); }));
   content.append(actionButton('＋ Добавить в плейлист', () => choosePlaylist(track)));
   if (playlistId) content.append(actionButton('Убрать из этого плейлиста', async () => {
     const playlist = state.playlists.find(item => item.id === playlistId);
@@ -1022,7 +1024,7 @@ $('repeat').addEventListener('click', () => { const modes = ['off', 'all', 'one'
 $('show-queue').addEventListener('click', openQueue);
 $('library-queue').addEventListener('click', openQueue);
 $('library-refresh').addEventListener('click', async () => { const button = $('library-refresh'); button.disabled = true; try { await refreshLibrary(); notice('Библиотека обновлена'); } catch (error) { notice(error.message); } finally { button.disabled = false; } });
-$('current-actions').addEventListener('click', () => { if (state.preview) openTrackActions(state.preview); });
+$('current-actions').addEventListener('click', () => { if (state.preview) openTrackActions(state.preview, null, state.previewContext.map(id => state.tracks.find(track => track.id === id)).filter(Boolean)); });
 $('close-action').addEventListener('click', () => $('action-dialog').close());
 $('action-dialog').addEventListener('close', () => { if (!$('action-dialog').open) { state.actionView = null; state.queueRevision++; } });
 $('discover-form').addEventListener('submit', searchMusic);
