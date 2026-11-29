@@ -1,0 +1,83 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { validatePreferences, nextTrackId, nextPlayback, shuffledQueue } from '../player/static/preferences.mjs';
+
+const tracks = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'blocked', supported: false }];
+
+test('restored queue excludes unavailable, foreign-user and malformed identities; context deduplicates', () => {
+  const saved = { queue: ['a', 'foreign', 'a', 'blocked', null, {}, 'c'], context: ['a', 'a', 'b', 'foreign'], contextTrack: 'b', repeat: 'one', shuffle: true, sort: 'artist' };
+  assert.deepEqual(validatePreferences(saved, tracks), { queue: ['a', 'a', 'c'], context: ['a', 'b'], contextTrack: 'b', repeat: 'one', shuffle: true, sort: 'artist' });
+  // The same stored identities cannot enter another account with a different library.
+  assert.deepEqual(validatePreferences(saved, [{ id: 'other-account-song' }]).queue, []);
+});
+
+test('corrupt and legacy preferences restore safe defaults', () => {
+  for (const value of [null, undefined, 'bad', { queue: {}, repeat: 'invalid', shuffle: 'true', sort: '__proto__' }]) {
+    assert.deepEqual(validatePreferences(value, tracks), { queue: [], context: [], contextTrack: null, repeat: 'off', shuffle: false, sort: 'recent' });
+  }
+});
+
+test('repeat one applies to ended, but explicit next and previous still change song', () => {
+  const queue = ['a', 'b', 'c'];
+  assert.equal(nextTrackId(queue, 'b', { repeat: 'one', automatic: true }), 'b');
+  assert.equal(nextTrackId(queue, 'b', { repeat: 'one' }), 'c');
+  assert.equal(nextTrackId(queue, 'b', { repeat: 'one', direction: -1 }), 'a');
+});
+
+test('automatic queue stops at end without repeat and loops only in repeat all', () => {
+  assert.equal(nextTrackId(['a', 'b'], 'b', { automatic: true }), null);
+  assert.equal(nextTrackId(['a', 'b'], 'b', { automatic: true, repeat: 'all' }), 'a');
+  assert.equal(nextTrackId([], 'a', { automatic: true, repeat: 'all' }), null);
+  assert.equal(nextTrackId(['a'], 'a', { automatic: true }), null);
+});
+
+test('shuffle keeps current song, contains every queued identity once, and does not mutate source', () => {
+  const queue = ['a', 'b', 'c', 'd'];
+  const shuffled = shuffledQueue(queue, 'b', () => 0);
+  assert.equal(shuffled[0], 'b');
+  assert.deepEqual([...shuffled].sort(), queue);
+  assert.deepEqual(queue, ['a', 'b', 'c', 'd']);
+  // A shuffled queue still has a finite end when repeat is off.
+  assert.equal(nextTrackId(shuffled, shuffled.at(-1), { automatic: true }), null);
+});
+
+
+test('a request already in the automatic context plays immediately after current', () => {
+  const preferences = validatePreferences({ context: ['a', 'b', 'c'], contextTrack: 'a', queue: ['c'] }, tracks);
+  const result = nextPlayback(preferences, 'a', { automatic: true });
+  assert.equal(result.id, 'c');
+  assert.equal(result.fromQueue, true);
+  assert.deepEqual(result.preferences.queue, []);
+  assert.equal(result.preferences.contextTrack, 'a');
+  // After the explicit request, continue where the automatic context stopped.
+  assert.equal(nextPlayback(result.preferences, 'c', { automatic: true }).id, 'b');
+});
+
+test('explicit requests retain insertion order, including repeats, ahead of repeat-one', () => {
+  let preferences = validatePreferences({ context: ['a', 'b', 'c'], contextTrack: 'a', queue: ['c', 'b', 'c'], repeat: 'one' }, tracks);
+  let current = 'a';
+  for (const expected of ['c', 'b', 'c']) {
+    const result = nextPlayback(preferences, current, { automatic: true });
+    assert.equal(result.id, expected);
+    preferences = result.preferences; current = result.id;
+  }
+  assert.equal(nextPlayback(preferences, current, { automatic: true }).id, 'c');
+});
+
+test('reordering and removing pending requests never changes current context or cursor', () => {
+  const initial = validatePreferences({ context: ['a', 'b', 'c'], contextTrack: 'a', queue: ['a', 'c', 'b'] }, tracks);
+  const edited = validatePreferences({ ...initial, queue: ['b', 'c'] }, tracks);
+  assert.deepEqual(edited.context, initial.context);
+  assert.equal(edited.contextTrack, 'a');
+  assert.equal(nextPlayback(edited, 'a').id, 'b');
+  assert.deepEqual(initial.queue, ['a', 'c', 'b']);
+});
+
+test('reload sanitizes both pending requests and automatic context against current owner library', () => {
+  const restored = validatePreferences({ queue: ['a', 'foreign', 'b'], context: ['foreign', 'b', 'b'], contextTrack: 'foreign' }, tracks);
+  assert.deepEqual(restored.queue, ['a', 'b']);
+  assert.deepEqual(restored.context, ['b']);
+  assert.equal(restored.contextTrack, null);
+  assert.deepEqual(validatePreferences(restored, [{ id: 'new-user-song' }]).queue, []);
+  assert.deepEqual(validatePreferences(restored, [{ id: 'new-user-song' }]).context, []);
+});

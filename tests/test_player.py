@@ -6,6 +6,8 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -146,10 +148,18 @@ class StoreTests(unittest.TestCase):
         with closing(sqlite3.connect(old)) as db, db:
             db.execute("CREATE TABLE sent_tracks(chat_id INTEGER, video_id TEXT, song_key TEXT, sent_at TEXT, PRIMARY KEY(chat_id,video_id))")
             db.execute("INSERT INTO sent_tracks VALUES(42,'video000071','artist|song','2020-01-01')")
+            db.execute("CREATE TABLE favorite_copies(chat_id INTEGER,source_message_id INTEGER,favorite_message_id INTEGER,pending_delete INTEGER DEFAULT 0,PRIMARY KEY(chat_id,source_message_id))")
+            db.execute("INSERT INTO favorite_copies VALUES(42,701,801,0)")
+            db.execute("INSERT INTO favorite_copies VALUES(42,702,802,1)")
         migrated = Store(old, self.clock)
         with closing(migrated.connect()) as db:
             row = db.execute("SELECT chat_id,video_id,song_key,sent_at FROM sent_tracks").fetchone()
         self.assertEqual(tuple(row), (42, "video000071", "artist|song", "2020-01-01"))
+        with closing(migrated.connect()) as db:
+            self.assertEqual(tuple(db.execute("SELECT favorite_message_id,delete_started FROM favorite_copies").fetchone()), (801, 0))
+            self.assertEqual([row[0] for row in db.execute("SELECT desired_favorite FROM favorite_copies")], [None, None])
+            self.assertTrue(bot.favorite_intent(db, 42, 701))
+            self.assertFalse(bot.favorite_intent(db, 42, 702))
         self.assertEqual(migrated.stats(42, "all")["total_seconds"], 0)
 
 
@@ -165,23 +175,49 @@ class FakeDownloader:
         path.write_bytes(self.content)
 
 
+class FakeCatalog:
+    def __init__(self):
+        self.calls = []
+        self.closed = False
+
+    async def search(self, user_id, query):
+        self.calls.append(("search", user_id, query))
+        return [{"id": "video000073", "title": "New song", "artist": "Artist", "duration_seconds": 180,
+                 "in_library": False, "url": "https://www.youtube.com/watch?v=video000073"}]
+
+    async def add(self, user_id, url):
+        self.calls.append(("add", user_id, url))
+        return {"id": "test-job", "status": "queued", "message": "В очереди"}
+
+    async def status(self, user_id, job_id):
+        self.calls.append(("status", user_id, job_id))
+        if user_id != 42 or job_id != "test-job":
+            raise PlayerError(404, "not_found", "Загрузка не найдена.")
+        return {"id": job_id, "status": "done", "message": "Готово", "track_id": "video000073"}
+
+    async def close(self):
+        self.closed = True
+
+
 class ApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.directory = tempfile.TemporaryDirectory()
         root = Path(self.directory.name)
         self.clock = Clock()
         self.store = Store(root / "history.sqlite3", self.clock)
-        bot.record_sent_track(42, "https://www.youtube.com/watch?v=video000071", "Artist", "Song", self.store.path, file_id="server-only-file-id")
+        bot.record_sent_track(42, "https://www.youtube.com/watch?v=video000071", "Artist", "Song", self.store.path, file_id="server-only-file-id", message_id=701)
         bot.record_sent_track(42, "https://www.youtube.com/watch?v=video000072", "Artist", "Video only", self.store.path, file_id="video", media_type="mp4")
         self.downloader = FakeDownloader()
         config = Config(TOKEN, ORIGIN, self.store.path, root / "cache")
-        self.app = create_app(config, store=self.store, downloader=self.downloader)
+        self.catalog = FakeCatalog()
+        self.app = create_app(config, store=self.store, downloader=self.downloader, catalog=self.catalog)
         self.client = TestClient(TestServer(self.app))
         await self.client.start_server()
         self.headers = await self.login()
 
     async def asyncTearDown(self):
         await self.client.close()
+        self.assertTrue(self.catalog.closed)
         self.directory.cleanup()
 
     async def login(self, user=42):
@@ -323,6 +359,351 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         duration = library["tracks"][0]["duration_seconds"]
         self.assertGreater(duration, 0.9)
         self.assertLess(duration, 1.2)
+
+    async def test_favorites_update_existing_bot_flags_and_reconciliation_queue(self):
+        response = await self.client.post("/api/favorites", json={"track_id": "video000071", "favorite": True}, headers=self.headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["track_ids"], ["video000071"])
+        library = await (await self.client.get("/api/library", headers=self.headers)).json()
+        self.assertTrue(library["tracks"][0]["favorite"])
+        self.assertTrue(library["tracks"][0]["added_at"].endswith("+00:00"))
+        telegram = SimpleNamespace(create_forum_topic=AsyncMock(return_value=SimpleNamespace(message_thread_id=11)),
+                                   copy_message=AsyncMock(return_value=SimpleNamespace(message_id=801)), delete_message=AsyncMock())
+        application = SimpleNamespace(bot=telegram, bot_data={})
+        original = bot.history_connection
+        with patch.object(bot, "history_connection", side_effect=lambda db_path=None: original(self.store.path)):
+            await bot.backfill_favorite_topic(application)
+        telegram.copy_message.assert_awaited_once_with(chat_id=42, from_chat_id=42, message_id=701,
+                                                       message_thread_id=11, disable_notification=True)
+        response = await self.client.post("/api/favorites", json={"track_id": "video000071", "favorite": False}, headers=self.headers)
+        self.assertEqual((await response.json())["track_ids"], [])
+        with closing(self.store.connect()) as db:
+            self.assertEqual(db.execute("SELECT pending_delete FROM favorite_copies").fetchone()[0], 1)
+        with patch.object(bot, "history_connection", side_effect=lambda db_path=None: original(self.store.path)):
+            await bot.backfill_favorite_topic(application)
+        telegram.delete_message.assert_awaited_once_with(chat_id=42, message_id=801)
+        other = await self.login(43)
+        self.assertEqual((await self.client.post("/api/favorites", json={"track_id": "video000071", "favorite": True}, headers=other)).status, 404)
+        self.assertEqual((await self.client.post("/api/favorites", json={"track_id": "video000071", "favorite": "yes"}, headers=self.headers)).status, 400)
+
+    def favorite_application(self, copy_hook=None, delete_hook=None):
+        created, deleted = [], []
+        async def copy_message(**kwargs):
+            message_id = 801 + len(created)
+            created.append(message_id)
+            if copy_hook:
+                await copy_hook()
+            return SimpleNamespace(message_id=message_id)
+        async def delete_message(**kwargs):
+            if delete_hook:
+                await delete_hook()
+            deleted.append(kwargs["message_id"])
+        telegram = SimpleNamespace(create_forum_topic=AsyncMock(return_value=SimpleNamespace(message_thread_id=11)),
+                                   copy_message=AsyncMock(side_effect=copy_message), delete_message=AsyncMock(side_effect=delete_message))
+        return SimpleNamespace(bot=telegram, bot_data={}), created, deleted
+
+    def forwarded_application(self, copy_hook=None, delete_hook=None):
+        app, created, deleted = self.favorite_application(copy_hook, delete_hook)
+        async def delete_messages(chat_id, ids, **kwargs):
+            await app.bot.delete_message(chat_id=chat_id, message_id=ids[0])
+        app.bot_data["reaction_client"] = SimpleNamespace(
+            get_messages=AsyncMock(return_value=SimpleNamespace(
+                audio=SimpleNamespace(), file=SimpleNamespace(performer="Forwarded artist", title="Forwarded song"),
+                reply_to=SimpleNamespace(reply_to_top_id=400),
+            )), delete_messages=delete_messages,
+        )
+        return app, created, deleted
+
+    async def set_api_favorite(self, enabled):
+        response = await self.client.post("/api/favorites", json={"track_id": "video000071", "favorite": enabled}, headers=self.headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["track_ids"], ["video000071"] if enabled else [])
+
+    async def test_stale_backfill_enable_snapshot_cannot_resurrect_api_unfavorite(self):
+        app, created, deleted = self.favorite_application()
+        original_connection, original_sync = bot.history_connection, bot.sync_favorite_copy
+        ready, release = asyncio.Event(), asyncio.Event()
+        async def stale_sync(*args, **kwargs):
+            ready.set()
+            await release.wait()
+            return await original_sync(*args, **kwargs)
+        with patch.object(bot, "history_connection", side_effect=lambda db_path=None: original_connection(self.store.path)):
+            await original_sync(app, 42, 701, True)
+            with patch.object(bot, "sync_favorite_copy", side_effect=stale_sync):
+                task = asyncio.create_task(bot.backfill_favorite_topic(app))
+                await asyncio.wait_for(ready.wait(), 1)
+                try:
+                    await self.set_api_favorite(False)
+                finally:
+                    release.set()
+                    await asyncio.wait_for(task, 2)
+        self.assertEqual(self.store.favorites(42), [])
+        self.assertEqual(created, [801])
+        self.assertEqual(deleted, [801])
+        with closing(self.store.connect()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM favorite_copies").fetchone()[0], 0)
+
+    async def test_unfavorite_during_copy_tracks_and_cleans_actual_id_or_retains_reenabled_copy(self):
+        original_connection = bot.history_connection
+        for enabled, remove_placeholder in ((False, False), (False, True), (True, False)):
+            with self.subTest(latest_enabled=enabled, remove_placeholder=remove_placeholder):
+                ready, release = asyncio.Event(), asyncio.Event()
+                async def hold_copy():
+                    ready.set()
+                    await release.wait()
+                app, created, deleted = self.favorite_application(copy_hook=hold_copy)
+                with patch.object(bot, "history_connection", side_effect=lambda db_path=None: original_connection(self.store.path)):
+                    task = asyncio.create_task(bot.sync_favorite_copy(app, 42, 701, True))
+                    await asyncio.wait_for(ready.wait(), 1)
+                    try:
+                        await self.set_api_favorite(False)
+                        if remove_placeholder:
+                            other_app = SimpleNamespace(bot=app.bot, bot_data={})
+                            await bot.retry_pending_favorite_deletions(other_app)
+                        if enabled:
+                            await self.set_api_favorite(True)
+                    finally:
+                        release.set()
+                        await asyncio.wait_for(task, 2)
+                with closing(self.store.connect()) as db:
+                    row = db.execute("SELECT favorite_message_id,pending_delete FROM favorite_copies").fetchone()
+                self.assertEqual(created, [801])
+                if enabled:
+                    self.assertEqual(tuple(row), (801, 0))
+                    self.assertEqual(deleted, [])
+                else:
+                    self.assertIsNone(row)
+                    self.assertEqual(deleted, [801])
+
+    async def test_pending_delete_rechecks_latest_intent_and_reenable_during_delete_recreates_known_copy(self):
+        ready, release = asyncio.Event(), asyncio.Event()
+        async def hold_delete():
+            ready.set()
+            await release.wait()
+        app, created, deleted = self.favorite_application(delete_hook=hold_delete)
+        original_connection = bot.history_connection
+        with patch.object(bot, "history_connection", side_effect=lambda db_path=None: original_connection(self.store.path)):
+            await bot.sync_favorite_copy(app, 42, 701, True)
+            await self.set_api_favorite(False)
+            await self.set_api_favorite(True)
+            await asyncio.wait_for(bot.retry_pending_favorite_deletions(app), 1)
+            self.assertFalse(ready.is_set())
+            self.assertEqual(deleted, [])
+            await self.set_api_favorite(False)
+            task = asyncio.create_task(bot.retry_pending_favorite_deletions(app))
+            await asyncio.wait_for(ready.wait(), 1)
+            try:
+                await self.set_api_favorite(True)
+            finally:
+                release.set()
+                await asyncio.wait_for(task, 2)
+            await bot.backfill_favorite_topic(app)
+        self.assertEqual(self.store.favorites(42), ["video000071"])
+        self.assertEqual(deleted, [801])
+        self.assertEqual(created, [801, 802])
+        with closing(self.store.connect()) as db:
+            self.assertEqual(tuple(db.execute("SELECT favorite_message_id,pending_delete FROM favorite_copies").fetchone()), (802, 0))
+
+    async def test_unknown_delete_outcome_keeps_actual_id_pending_and_reenabled_intent_recovers(self):
+        ready, release = asyncio.Event(), asyncio.Event()
+        async def hold_copy():
+            ready.set()
+            await release.wait()
+        attempts = 0
+        async def uncertain_delete():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                deleted.append(801)  # Telegram deleted it, but its response was lost.
+            if attempts <= 3:
+                raise bot.NetworkError("response lost")
+            raise bot.BadRequest("message to delete not found")
+        app, created, deleted = self.favorite_application(copy_hook=hold_copy, delete_hook=uncertain_delete)
+        original_connection = bot.history_connection
+        with patch.object(bot, "history_connection", side_effect=lambda db_path=None: original_connection(self.store.path)):
+            task = asyncio.create_task(bot.sync_favorite_copy(app, 42, 701, True))
+            await asyncio.wait_for(ready.wait(), 1)
+            await self.set_api_favorite(False)
+            release.set()
+            with patch.object(bot.asyncio, "sleep", new_callable=AsyncMock):
+                await asyncio.wait_for(task, 2)
+            with closing(self.store.connect()) as db:
+                row = db.execute("SELECT favorite_message_id,pending_delete,delete_started FROM favorite_copies").fetchone()
+                self.assertEqual(tuple(row), (801, 1, 1))
+            await self.set_api_favorite(True)
+            await bot.backfill_favorite_topic(app)
+        self.assertEqual(attempts, 4)
+        self.assertEqual(deleted, [801])
+        self.assertEqual(created, [801, 802])
+        self.assertEqual(self.store.favorites(42), ["video000071"])
+        with closing(self.store.connect()) as db:
+            self.assertEqual(tuple(db.execute("SELECT favorite_message_id,pending_delete,delete_started FROM favorite_copies").fetchone()), (802, 0, 0))
+
+    async def test_untracked_started_delete_reheart_survives_restart_and_recopies(self):
+        app, created, deleted = self.forwarded_application()
+        original = bot.history_connection
+        with patch.object(bot, "history_connection", side_effect=lambda db_path=None: original(self.store.path)):
+            await bot.sync_favorite_copy(app, 42, 9901, True)
+            with closing(self.store.connect()) as db, db:
+                db.execute("UPDATE favorite_copies SET pending_delete=1,desired_favorite=0 WHERE source_message_id=9901")
+            await bot.sync_favorite_copy(app, 42, 9901, True)
+            self.assertEqual(created, [801])
+            self.assertEqual(deleted, [])
+            with closing(self.store.connect()) as db, db:
+                db.execute("UPDATE favorite_copies SET pending_delete=1,delete_started=1,artist=NULL,title=NULL WHERE source_message_id=9901")
+            self.assertTrue(await bot.sync_favorite_copy(app, 42, 9901, True))
+            restarted = SimpleNamespace(bot=app.bot, bot_data={})
+            await bot.backfill_favorite_topic(restarted)
+        self.assertEqual(created, [801, 802])
+        self.assertEqual(deleted, [801])
+        with closing(self.store.connect()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sent_tracks WHERE message_id=9901").fetchone()[0], 0)
+            self.assertEqual(tuple(db.execute("SELECT favorite_message_id,pending_delete FROM favorite_copies WHERE source_message_id=9901").fetchone()), (802, 0))
+        self.assertEqual(app.bot_data["reaction_client"].get_messages.await_count, 1)
+
+    async def test_untracked_reheart_intent_survives_interrupted_unknown_delete_and_restart(self):
+        ready = asyncio.Event()
+        attempts = 0
+        async def uncertain_delete():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                deleted.append(801)
+            if attempts <= 3:
+                raise bot.NetworkError("response lost")
+            if attempts == 4:
+                ready.set()
+                await asyncio.Event().wait()
+            raise bot.BadRequest("message to delete not found")
+        app, created, deleted = self.forwarded_application(delete_hook=uncertain_delete)
+        original = bot.history_connection
+        with patch.object(bot, "history_connection", side_effect=lambda db_path=None: original(self.store.path)):
+            await bot.sync_favorite_copy(app, 42, 9901, True)
+            with patch.object(bot.asyncio, "sleep", new_callable=AsyncMock):
+                await bot.sync_favorite_copy(app, 42, 9901, False)
+            task = asyncio.create_task(bot.sync_favorite_copy(app, 42, 9901, True))
+            await asyncio.wait_for(ready.wait(), 1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            restarted = SimpleNamespace(bot=app.bot, bot_data={})
+            await bot.backfill_favorite_topic(restarted)
+        self.assertEqual(created, [801, 802])
+        self.assertEqual(deleted, [801])
+        self.assertEqual(attempts, 5)
+        with closing(self.store.connect()) as db:
+            self.assertEqual(tuple(db.execute("SELECT favorite_message_id,pending_delete FROM favorite_copies WHERE source_message_id=9901").fetchone()), (802, 0))
+
+    async def test_untracked_off_on_during_delete_follows_latest_intent_including_false_cancel(self):
+        original = bot.history_connection
+        for enabled, source_id in ((True, 9901), (False, 9902)):
+            with self.subTest(latest_enabled=enabled):
+                ready, release = asyncio.Event(), asyncio.Event()
+                attempts = 0
+                async def hold_delete():
+                    nonlocal attempts
+                    attempts += 1
+                    if attempts == 1:
+                        ready.set()
+                        await release.wait()
+                    else:
+                        raise bot.TelegramError("another delete already in flight")
+                app, created, deleted = self.forwarded_application(delete_hook=hold_delete)
+                with patch.object(bot, "history_connection", side_effect=lambda db_path=None: original(self.store.path)):
+                    await bot.sync_favorite_copy(app, 42, source_id, True)
+                    task = asyncio.create_task(bot.sync_favorite_copy(app, 42, source_id, False))
+                    await asyncio.wait_for(ready.wait(), 1)
+                    other = SimpleNamespace(bot=app.bot, bot_data=dict(app.bot_data))
+                    other.bot_data.pop("favorite_locks", None)
+                    try:
+                        await bot.sync_favorite_copy(other, 42, source_id, True)
+                        if not enabled:
+                            await bot.sync_favorite_copy(other, 42, source_id, False)
+                    finally:
+                        release.set()
+                        await asyncio.wait_for(task, 2)
+                    await bot.backfill_favorite_topic(SimpleNamespace(bot=app.bot, bot_data={}))
+                self.assertEqual(created, [801, 802] if enabled else [801])
+                self.assertEqual(deleted, [801])
+                with closing(self.store.connect()) as db:
+                    row = db.execute("SELECT favorite_message_id,pending_delete FROM favorite_copies WHERE source_message_id=?", (source_id,)).fetchone()
+                self.assertEqual(tuple(row) if row else None, (802, 0) if enabled else None)
+
+    async def test_untracked_false_during_replacement_copy_does_not_resurrect_intent(self):
+        ready, release = asyncio.Event(), asyncio.Event()
+        copies = 0
+        async def hold_replacement():
+            nonlocal copies
+            copies += 1
+            if copies == 2:
+                ready.set()
+                await release.wait()
+        app, created, deleted = self.forwarded_application(copy_hook=hold_replacement)
+        original = bot.history_connection
+        with patch.object(bot, "history_connection", side_effect=lambda db_path=None: original(self.store.path)):
+            await bot.sync_favorite_copy(app, 42, 9901, True)
+            with closing(self.store.connect()) as db, db:
+                db.execute("UPDATE favorite_copies SET pending_delete=1,delete_started=1 WHERE source_message_id=9901")
+            await bot.sync_favorite_copy(app, 42, 9901, True)
+            restarted = SimpleNamespace(bot=app.bot, bot_data={})
+            task = asyncio.create_task(bot.backfill_favorite_topic(restarted))
+            await asyncio.wait_for(ready.wait(), 1)
+            other = SimpleNamespace(bot=app.bot, bot_data={})
+            try:
+                await bot.sync_favorite_copy(other, 42, 9901, False)
+            finally:
+                release.set()
+                await asyncio.wait_for(task, 2)
+            await bot.backfill_favorite_topic(restarted)
+        self.assertEqual(created, [801, 802])
+        self.assertEqual(deleted, [801, 802])
+        with closing(self.store.connect()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM favorite_copies WHERE source_message_id=9901").fetchone()[0], 0)
+
+    async def test_owned_playlist_crud_order_validation_persistence_and_delete_keeps_songs(self):
+        bot.record_sent_track(42, "https://www.youtube.com/watch?v=video000073", "Artist", "Other song", self.store.path, file_id="other-file")
+        bot.record_sent_track(43, "https://www.youtube.com/watch?v=video000074", "Other owner", "Private", self.store.path, file_id="private-file")
+        response = await self.client.post("/api/playlists", json={"name": " Поездка "}, headers=self.headers)
+        self.assertEqual(response.status, 201)
+        playlist = (await response.json())["playlist"]
+        self.assertEqual(playlist["name"], "Поездка")
+        path = f"/api/playlists/{playlist['id']}"
+        ids = ["video000073", "video000071"]
+        response = await self.client.post(path, json={"name": "В дороге", "track_ids": ids}, headers=self.headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["playlist"]["track_ids"], ids)
+        restarted = Store(self.store.path, self.clock)
+        self.assertEqual(restarted.playlists(42)[0]["track_ids"], ids)
+        for data in ({"track_ids": ["video000074"]}, {"track_ids": ["video000072"]}):
+            self.assertEqual((await self.client.post(path, json=data, headers=self.headers)).status, 404)
+        for data in ({"name": ""}, {"name": "x" * 101}, {"track_ids": ["video000071"] * 501}, {"track_ids": ["video000071"] * 2}):
+            self.assertEqual((await self.client.post(path, json=data, headers=self.headers)).status, 400)
+        other = await self.login(43)
+        self.assertEqual((await (await self.client.get("/api/playlists", headers=other)).json())["playlists"], [])
+        self.assertEqual((await self.client.post(path, json={"name": "Hijack"}, headers=other)).status, 404)
+        self.assertEqual((await self.client.post(path + "/delete", json={}, headers=other)).status, 404)
+        with closing(self.store.connect()) as db:
+            count = db.execute("SELECT COUNT(*) FROM sent_tracks").fetchone()[0]
+        self.assertEqual((await self.client.post(path + "/delete", json={}, headers=self.headers)).status, 200)
+        self.assertEqual((await (await self.client.get("/api/playlists", headers=self.headers)).json())["playlists"], [])
+        with closing(self.store.connect()) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sent_tracks").fetchone()[0], count)
+
+    async def test_catalog_routes_only_pass_authenticated_user_and_block_cross_site_search(self):
+        response = await self.client.get("/api/search?q=Artist", headers=self.headers)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["results"][0]["id"], "video000073")
+        response = await self.client.post("/api/library/add", json={"url": "https://youtu.be/video000073", "user_id": 43}, headers=self.headers)
+        self.assertEqual(response.status, 202)
+        self.assertEqual((await response.json())["job"]["id"], "test-job")
+        self.assertIn(("add", 42, "https://youtu.be/video000073"), self.catalog.calls)
+        response = await self.client.get("/api/jobs/test-job", headers=self.headers)
+        self.assertEqual((await response.json())["job"]["status"], "done")
+        other = await self.login(43)
+        self.assertEqual((await self.client.get("/api/jobs/test-job", headers=other)).status, 404)
+        calls = len(self.catalog.calls)
+        self.assertEqual((await self.client.get("/api/search?q=Artist", headers={**self.headers, "Sec-Fetch-Site": "cross-site"})).status, 403)
+        self.assertEqual(len(self.catalog.calls), calls)
 
 
 class CacheTests(unittest.IsolatedAsyncioTestCase):

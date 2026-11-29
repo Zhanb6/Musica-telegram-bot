@@ -71,6 +71,8 @@ async def protect(request, handler):
     state = request.app[STATE]
     try:
         if request.path.startswith("/api/"):
+            if request.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
+                raise PlayerError(403, "invalid_origin", "Откройте плеер через его страницу в Telegram.")
             if request.method not in {"GET", "HEAD"} and request.headers.get("Origin") != state["config"].url:
                 raise PlayerError(403, "invalid_origin", "Запрос должен приходить со страницы плеера.")
             if request.path != "/api/auth":
@@ -148,6 +150,51 @@ async def stats(request):
     return web.json_response(result)
 
 
+async def favorites(request):
+    store, user = request.app[STATE]["store"], request[SESSION]["user_id"]
+    if request.method == "POST":
+        data = await body(request)
+        ids = await asyncio.to_thread(store.favorite, user, data.get("track_id"), data.get("favorite"))
+    else:
+        ids = await asyncio.to_thread(store.favorites, user)
+    return web.json_response({"track_ids": ids})
+
+
+async def playlists(request):
+    store, user = request.app[STATE]["store"], request[SESSION]["user_id"]
+    if request.method == "POST":
+        data = await body(request)
+        playlist = await asyncio.to_thread(store.create_playlist, user, data.get("name"))
+        return web.json_response({"playlist": playlist}, status=201)
+    return web.json_response({"playlists": await asyncio.to_thread(store.playlists, user)})
+
+
+async def playlist_update(request):
+    data = await body(request)
+    state, user, playlist_id = request.app[STATE], request[SESSION]["user_id"], request.match_info["playlist_id"]
+    if request.match_info.get("action") == "delete":
+        await asyncio.to_thread(state["store"].delete_playlist, user, playlist_id)
+        return web.json_response({"ok": True})
+    playlist = await asyncio.to_thread(state["store"].update_playlist, user, playlist_id, data)
+    return web.json_response({"playlist": playlist})
+
+
+async def catalog_search(request):
+    results = await request.app[STATE]["catalog"].search(request[SESSION]["user_id"], request.query.get("q", ""))
+    return web.json_response({"results": results})
+
+
+async def catalog_add(request):
+    data = await body(request)
+    job = await request.app[STATE]["catalog"].add(request[SESSION]["user_id"], data.get("url"))
+    return web.json_response({"job": job}, status=202)
+
+
+async def catalog_status(request):
+    job = await request.app[STATE]["catalog"].status(request[SESSION]["user_id"], request.match_info["job_id"])
+    return web.json_response({"job": job})
+
+
 async def index(request):
     path = Path(__file__).parent / "static" / "index.html"
     return web.FileResponse(path, headers=SECURITY)
@@ -157,14 +204,22 @@ async def health(request):
     return web.json_response({"status": "ok"})
 
 
-def create_app(config: Config, *, store=None, downloader=None):
+def create_app(config: Config, *, store=None, downloader=None, catalog=None):
     app = web.Application(middlewares=[protect], client_max_size=32768)
     app[STATE] = {"config": config, "store": store or Store(config.db_path)}
 
     async def lifespan(application):
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as client:
             application[STATE]["cache"] = MediaCache(config.cache_path, downloader or TelegramMedia(config.token, client), config.cache_bytes)
-            yield
+            service = catalog
+            if service is None:
+                from .catalog import CatalogService
+                service = CatalogService(config.db_path, config.token, store=application[STATE]["store"])
+            application[STATE]["catalog"] = service
+            try:
+                yield
+            finally:
+                await service.close()
 
     app.cleanup_ctx.append(lifespan)
     app.router.add_post("/api/auth", auth)
@@ -173,6 +228,15 @@ def create_app(config: Config, *, store=None, downloader=None):
     app.router.add_post("/api/playback/start", start)
     app.router.add_post("/api/playback/event", event)
     app.router.add_get("/api/stats", stats)
+    app.router.add_get("/api/favorites", favorites)
+    app.router.add_post("/api/favorites", favorites)
+    app.router.add_get("/api/playlists", playlists)
+    app.router.add_post("/api/playlists", playlists)
+    app.router.add_post("/api/playlists/{playlist_id}", playlist_update)
+    app.router.add_post("/api/playlists/{playlist_id}/{action:delete}", playlist_update)
+    app.router.add_get("/api/search", catalog_search)
+    app.router.add_post("/api/library/add", catalog_add)
+    app.router.add_get("/api/jobs/{job_id}", catalog_status)
     app.router.add_get("/health", health)
     app.router.add_get("/", index)
     static = Path(__file__).parent / "static"

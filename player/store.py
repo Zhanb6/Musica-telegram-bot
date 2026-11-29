@@ -45,6 +45,12 @@ class Store:
                     updated REAL NOT NULL,
                     PRIMARY KEY (user_id, track_id, artist, title, day));
                 CREATE INDEX IF NOT EXISTS player_daily_user_day ON player_daily(user_id, day);
+                CREATE TABLE IF NOT EXISTS player_playlists (
+                    id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL,
+                    created REAL NOT NULL, updated REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS player_playlist_items (
+                    playlist_id TEXT NOT NULL, track_id TEXT NOT NULL, position INTEGER NOT NULL,
+                    PRIMARY KEY (playlist_id, track_id));
             """)
 
     def connect(self):
@@ -86,16 +92,106 @@ class Store:
         return dict(row)
 
     def tracks(self, user_id: int):
-        return [{"id": track["video_id"], "title": track["title"], "artist": artist,
-                 "performer": track["artist"], "audio_file_id": track["audio_file_id"]}
+        result = [{"id": track["video_id"], "title": track["title"], "artist": artist,
+                   "performer": track["artist"], "audio_file_id": track["audio_file_id"]}
                 for artist, tracks in library_groups(user_id, self.path)
                 for track in tracks if track["audio_file_id"]]
+        with closing(self.connect()) as db:
+            rows = db.execute("SELECT video_id,song_key,favorite,sent_at FROM sent_tracks WHERE chat_id=?", (user_id,)).fetchall()
+        metadata = {row["video_id"]: row for row in rows}
+        favorite_keys = {row["song_key"] for row in rows if row["favorite"] and row["song_key"]}
+        for track in result:
+            row = metadata[track["id"]]
+            track["favorite"] = bool(row["favorite"] or row["song_key"] in favorite_keys)
+            try:
+                track["added_at"] = datetime.fromisoformat(row["sent_at"]).replace(tzinfo=timezone.utc).isoformat()
+            except (ValueError, TypeError):
+                track["added_at"] = None
+        return result
 
     def track(self, user_id: int, track_id: str):
         result = next((track for track in self.tracks(user_id) if track["id"] == track_id), None)
         if result is None:
             raise PlayerError(404, "not_found", "Эта песня не найдена в вашей MP3-библиотеке.")
         return result
+
+    def favorites(self, user_id: int):
+        return [track["id"] for track in self.tracks(user_id) if track["favorite"]]
+
+    def favorite(self, user_id: int, track_id: str, enabled: bool):
+        if not isinstance(track_id, str) or type(enabled) is not bool:
+            raise PlayerError(400, "invalid_favorite", "Выберите песню и состояние избранного.")
+        self.track(user_id, track_id)
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT song_key FROM sent_tracks WHERE chat_id=? AND video_id=? AND audio_file_id IS NOT NULL", (user_id, track_id)).fetchone()
+            if row is None:
+                raise PlayerError(404, "not_found", "Песня не найдена в вашей MP3-библиотеке.")
+            condition = "chat_id=? AND (video_id=? OR (song_key<>'' AND song_key=?))"
+            params = (user_id, track_id, row["song_key"])
+            db.execute(f"UPDATE sent_tracks SET favorite=? WHERE {condition}", (int(enabled), *params))
+            if not enabled:
+                db.execute(f"UPDATE favorite_copies SET pending_delete=1 WHERE chat_id=? AND source_message_id IN "
+                           f"(SELECT message_id FROM sent_tracks WHERE {condition})", (user_id, *params))
+        # The bot's existing reconciliation worker creates/removes Telegram copies.
+        return self.favorites(user_id)
+
+    @staticmethod
+    def playlist_name(value):
+        if not isinstance(value, str) or not 1 <= len(value.strip()) <= 100 or any(ord(c) < 32 for c in value):
+            raise PlayerError(400, "invalid_playlist", "Название плейлиста должно содержать от 1 до 100 символов.")
+        return value.strip()
+
+    def playlists(self, user_id: int):
+        with closing(self.connect()) as db:
+            rows = db.execute("SELECT id,name FROM player_playlists WHERE user_id=? ORDER BY created,id", (user_id,)).fetchall()
+            items = db.execute("SELECT i.playlist_id,i.track_id FROM player_playlist_items i JOIN player_playlists p "
+                               "ON p.id=i.playlist_id WHERE p.user_id=? ORDER BY i.position", (user_id,)).fetchall()
+        result = {row["id"]: {"id": row["id"], "name": row["name"], "track_ids": []} for row in rows}
+        for row in items:
+            result[row["playlist_id"]]["track_ids"].append(row["track_id"])
+        return list(result.values())
+
+    def create_playlist(self, user_id: int, name):
+        name = self.playlist_name(name)
+        playlist_id = secrets.token_hex(16)
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT COUNT(*) FROM player_playlists WHERE user_id=?", (user_id,)).fetchone()[0] >= 100:
+                raise PlayerError(400, "playlist_limit", "Можно создать до 100 плейлистов.")
+            db.execute("INSERT INTO player_playlists VALUES (?,?,?,?,?)", (playlist_id, user_id, name, self.clock(), self.clock()))
+        return {"id": playlist_id, "name": name, "track_ids": []}
+
+    def update_playlist(self, user_id: int, playlist_id: str, data: dict):
+        owned = next((playlist for playlist in self.playlists(user_id) if playlist["id"] == playlist_id), None)
+        if owned is None:
+            raise PlayerError(404, "not_found", "Плейлист не найден.")
+        if not data or set(data) - {"name", "track_ids"}:
+            raise PlayerError(400, "invalid_playlist", "Передайте название или список песен.")
+        name = self.playlist_name(data["name"]) if "name" in data else owned["name"]
+        tracks = data.get("track_ids", owned["track_ids"])
+        if (not isinstance(tracks, list) or len(tracks) > 500 or any(not isinstance(track, str) for track in tracks)
+                or len(set(tracks)) != len(tracks)):
+            raise PlayerError(400, "invalid_playlist", "В плейлисте должно быть до 500 разных песен.")
+        library_ids = {track["id"] for track in self.tracks(user_id)}
+        if any(track not in library_ids for track in tracks):
+            raise PlayerError(404, "not_found", "Одна из песен не найдена в вашей MP3-библиотеке.")
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM player_playlists WHERE id=? AND user_id=?", (playlist_id, user_id)).fetchone():
+                raise PlayerError(404, "not_found", "Плейлист не найден.")
+            db.execute("UPDATE player_playlists SET name=?,updated=? WHERE id=? AND user_id=?", (name, self.clock(), playlist_id, user_id))
+            db.execute("DELETE FROM player_playlist_items WHERE playlist_id=?", (playlist_id,))
+            db.executemany("INSERT INTO player_playlist_items VALUES (?,?,?)", ((playlist_id, track, index) for index, track in enumerate(tracks)))
+        return {"id": playlist_id, "name": name, "track_ids": tracks}
+
+    def delete_playlist(self, user_id: int, playlist_id: str):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM player_playlists WHERE id=? AND user_id=?", (playlist_id, user_id)).fetchone():
+                raise PlayerError(404, "not_found", "Плейлист не найден.")
+            db.execute("DELETE FROM player_playlist_items WHERE playlist_id=?", (playlist_id,))
+            db.execute("DELETE FROM player_playlists WHERE id=? AND user_id=?", (playlist_id, user_id))
 
     def start(self, user_id: int, track: dict, duration: float | None):
         playback_id = secrets.token_hex(16)

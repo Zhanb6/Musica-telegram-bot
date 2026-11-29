@@ -14,7 +14,7 @@ import tempfile
 import time
 import unicodedata
 import zipfile
-from contextlib import AsyncExitStack, ExitStack, closing
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, closing
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
@@ -22,7 +22,7 @@ from uuid import uuid4
 
 from dotenv import load_dotenv
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError, TIT2, TPE1
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, Update, WebAppInfo
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonCommands, MenuButtonWebApp, ReplyKeyboardMarkup, Update, WebAppInfo
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telethon import TelegramClient, events, types
@@ -605,6 +605,10 @@ def history_connection(db_path: Path = HISTORY_DB) -> sqlite3.Connection:
     for name in ("artist", "title"):
         if name not in favorite_columns:
             connection.execute(f"ALTER TABLE favorite_copies ADD COLUMN {name} TEXT")
+    if "delete_started" not in favorite_columns:
+        connection.execute("ALTER TABLE favorite_copies ADD COLUMN delete_started INTEGER NOT NULL DEFAULT 0")
+    if "desired_favorite" not in favorite_columns:
+        connection.execute("ALTER TABLE favorite_copies ADD COLUMN desired_favorite INTEGER")
     columns = {row[1] for row in connection.execute("PRAGMA table_info(sent_tracks)")}
     for name in ("artist", "title", "audio_file_id", "video_file_id"):
         if name not in columns:
@@ -791,7 +795,37 @@ async def ensure_favorite_topic(app: Application, chat_id: int) -> int:
     return thread_id
 
 
+def favorite_intent(connection, chat_id: int, source_id: int) -> bool:
+    """Tracked songs use their latest flag; uncatalogued audio uses its copy intent."""
+    row = connection.execute("SELECT favorite FROM sent_tracks WHERE chat_id=? AND message_id=?", (chat_id, source_id)).fetchone()
+    if row is not None:
+        return bool(row[0])
+    copy = connection.execute("SELECT pending_delete,desired_favorite FROM favorite_copies WHERE chat_id=? AND source_message_id=?", (chat_id, source_id)).fetchone()
+    return copy is not None and (bool(copy[1]) if copy[1] is not None else not copy[0])
+
+
 async def delete_favorite_copy(app: Application, chat_id: int, source_id: int, copy_id: int) -> None:
+    with closing(history_connection()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute(
+            "SELECT pending_delete,delete_started FROM favorite_copies "
+            "WHERE chat_id=? AND source_message_id=? AND favorite_message_id=?", (chat_id, source_id, copy_id),
+        ).fetchone()
+        if row is None or not row[0]:
+            return
+        if favorite_intent(connection, chat_id, source_id) and (not row[1] or copy_id == 0):
+            connection.execute(
+                "UPDATE favorite_copies SET pending_delete=0,delete_started=0 WHERE chat_id=? AND source_message_id=? AND favorite_message_id=?",
+                (chat_id, source_id, copy_id),
+            )
+            return
+        if copy_id == 0:
+            connection.execute("DELETE FROM favorite_copies WHERE chat_id=? AND source_message_id=? AND favorite_message_id=0 AND pending_delete=1", (chat_id, source_id))
+            return
+        connection.execute(
+            "UPDATE favorite_copies SET delete_started=1 WHERE chat_id=? AND source_message_id=? AND favorite_message_id=?",
+            (chat_id, source_id, copy_id),
+        )
     for attempt in range(3):
         try:
             client = app.bot_data.get("reaction_client")
@@ -806,13 +840,13 @@ async def delete_favorite_copy(app: Application, chat_id: int, source_id: int, c
         except RetryAfter as exc:
             wait = exc.retry_after
             await asyncio.sleep(wait.total_seconds() if hasattr(wait, "total_seconds") else float(wait))
-        except NetworkError:
-            await asyncio.sleep(2 ** attempt)
         except BadRequest as exc:
             if "not found" not in str(exc).casefold():
                 LOG.warning("Could not remove favorite copy %s: %s", copy_id, exc)
                 return
             break
+        except NetworkError:
+            await asyncio.sleep(2 ** attempt)
         except TelegramError as exc:
             LOG.warning("Could not remove favorite copy %s: %s", copy_id, exc)
             return
@@ -823,11 +857,18 @@ async def delete_favorite_copy(app: Application, chat_id: int, source_id: int, c
         return
     with closing(history_connection()) as connection:
         with connection:
-            connection.execute(
-                "DELETE FROM favorite_copies WHERE chat_id=? AND source_message_id=? "
-                "AND favorite_message_id=? AND pending_delete=1",
-                (chat_id, source_id, copy_id),
-            )
+            connection.execute("BEGIN IMMEDIATE")
+            tracked = connection.execute("SELECT 1 FROM sent_tracks WHERE chat_id=? AND message_id=?", (chat_id, source_id)).fetchone()
+            if tracked is None and favorite_intent(connection, chat_id, source_id):
+                connection.execute(
+                    "UPDATE favorite_copies SET favorite_message_id=0,pending_delete=0,delete_started=0,desired_favorite=1 "
+                    "WHERE chat_id=? AND source_message_id=? AND favorite_message_id=?", (chat_id, source_id, copy_id),
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM favorite_copies WHERE chat_id=? AND source_message_id=? AND favorite_message_id=?",
+                    (chat_id, source_id, copy_id),
+                )
 
 
 async def retry_pending_favorite_deletions(app: Application) -> None:
@@ -869,97 +910,94 @@ async def favorite_source_details(app: Application, chat_id: int, source_id: int
     )
 
 
-async def sync_favorite_copy(app: Application, chat_id: int, source_id: int, enabled: bool) -> bool:
-    """Keep a bot audio message and its favorite-topic copy in sync."""
+async def sync_favorite_copy(
+    app: Application, chat_id: int, source_id: int, enabled: bool, *, reconcile: bool = False,
+) -> bool:
+    """Explicit events set intent once; background work follows the latest database intent."""
     async with favorite_lock(app, chat_id):
         with closing(history_connection()) as connection:
             source = connection.execute(
-                "SELECT audio_file_id, message_thread_id, artist, title FROM sent_tracks "
-                "WHERE chat_id=? AND message_id=?",
+                "SELECT audio_file_id, message_thread_id, artist, title FROM sent_tracks WHERE chat_id=? AND message_id=?",
                 (chat_id, source_id),
             ).fetchone()
             copy = connection.execute(
-                "SELECT favorite_message_id, pending_delete FROM favorite_copies "
-                "WHERE chat_id=? AND source_message_id=?",
+                "SELECT favorite_message_id,pending_delete,delete_started,artist,title FROM favorite_copies WHERE chat_id=? AND source_message_id=?",
                 (chat_id, source_id),
             ).fetchone()
-            is_favorite_copy = connection.execute(
-                "SELECT 1 FROM favorite_copies WHERE chat_id=? AND favorite_message_id=? LIMIT 1",
-                (chat_id, source_id),
-            ).fetchone()
-        if is_favorite_copy:
+            if connection.execute("SELECT 1 FROM favorite_copies WHERE chat_id=? AND favorite_message_id=? LIMIT 1", (chat_id, source_id)).fetchone():
+                return False
+        if not enabled and not source and not copy:
             return False
-        if enabled:
-            if copy and copy[0] > 0:
-                with closing(history_connection()) as connection:
-                    with connection:
-                        connection.execute(
-                            "UPDATE sent_tracks SET favorite=1 WHERE chat_id=? AND message_id=?",
-                            (chat_id, source_id),
-                        )
-                        connection.execute(
-                            "UPDATE favorite_copies SET pending_delete=0 "
-                            "WHERE chat_id=? AND source_message_id=?",
-                            (chat_id, source_id),
-                        )
-                return True
-            details = await favorite_source_details(app, chat_id, source_id, source)
+        details = (source[1], source[2], source[3]) if source and source[0] else None
+        if source is None and copy:
+            # A persisted ledger already identifies verified audio, including legacy rows without labels.
+            details = (None, copy[3] or "Без исполнителя", copy[4] or "Без названия")
+        if enabled and not (copy and copy[0] > 0):
+            details = details or await favorite_source_details(app, chat_id, source_id, source)
             if details is None:
                 return False
-            source_thread, artist, title = details
             thread_id = favorite_topic_id(chat_id)
-            if thread_id is not None and source_thread == thread_id:
+            if thread_id is not None and details[0] == thread_id:
                 return False
-            with closing(history_connection()) as connection:
-                with connection:
-                    connection.execute(
-                        "UPDATE sent_tracks SET favorite=1 WHERE chat_id=? AND message_id=?",
-                        (chat_id, source_id),
-                    )
-                    connection.execute(
-                        "INSERT INTO favorite_copies "
-                        "(chat_id, source_message_id, favorite_message_id, pending_delete, artist, title) "
-                        "VALUES (?, ?, 0, 0, ?, ?) ON CONFLICT(chat_id, source_message_id) "
-                        "DO UPDATE SET pending_delete=0, artist=excluded.artist, title=excluded.title",
-                        (chat_id, source_id, artist, title),
-                    )
-            thread_id = await ensure_favorite_topic(app, chat_id)
-            try:
-                copied = await app.bot.copy_message(
-                    chat_id=chat_id, from_chat_id=chat_id, message_id=source_id,
-                    message_thread_id=thread_id, disable_notification=True,
-                )
-            except TelegramError as exc:
-                LOG.warning("Could not copy favorite %s in chat %s: %s", source_id, chat_id, exc)
-                return True
-            with closing(history_connection()) as connection:
-                with connection:
-                    connection.execute(
-                        "UPDATE favorite_copies SET favorite_message_id=? "
-                        "WHERE chat_id=? AND source_message_id=? AND pending_delete=0",
-                        (copied.message_id, chat_id, source_id),
-                    )
-            return True
-        if not source and not copy:
-            return False
-        with closing(history_connection()) as connection:
-            with connection:
-                connection.execute(
-                    "UPDATE sent_tracks SET favorite=0 WHERE chat_id=? AND message_id=?",
-                    (chat_id, source_id),
-                )
-                connection.execute(
-                    "UPDATE favorite_copies SET pending_delete=1 "
-                    "WHERE chat_id=? AND source_message_id=?",
-                    (chat_id, source_id),
-                )
-                if copy and copy[0] == 0:
-                    connection.execute(
-                        "DELETE FROM favorite_copies WHERE chat_id=? AND source_message_id=?",
-                        (chat_id, source_id),
-                    )
+        with closing(history_connection()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if not reconcile:
+                connection.execute("UPDATE sent_tracks SET favorite=? WHERE chat_id=? AND message_id=?", (int(enabled), chat_id, source_id))
+                if source is None:
+                    connection.execute("UPDATE favorite_copies SET desired_favorite=? WHERE chat_id=? AND source_message_id=?", (int(enabled), chat_id, source_id))
+            if reconcile or source:
+                enabled = favorite_intent(connection, chat_id, source_id)
+            connection.execute(
+                "UPDATE favorite_copies SET pending_delete=CASE WHEN delete_started=1 THEN 1 ELSE ? END "
+                "WHERE chat_id=? AND source_message_id=?", (int(not enabled), chat_id, source_id),
+            )
+        if not enabled:
+            if copy and copy[0] > 0:
+                await delete_favorite_copy(app, chat_id, source_id, copy[0])
+            return bool(source or copy)
         if copy and copy[0] > 0:
-            await delete_favorite_copy(app, chat_id, source_id, copy[0])
+            if copy[2]:
+                await delete_favorite_copy(app, chat_id, source_id, copy[0])
+            return True
+        details = details or await favorite_source_details(app, chat_id, source_id, source)
+        if details is None:
+            return False
+        _, artist, title = details
+        with closing(history_connection()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if source and not favorite_intent(connection, chat_id, source_id):
+                return True
+            connection.execute(
+                "INSERT INTO favorite_copies (chat_id,source_message_id,favorite_message_id,pending_delete,artist,title,desired_favorite) "
+                "VALUES (?,?,0,0,?,?,?) ON CONFLICT(chat_id,source_message_id) DO UPDATE SET artist=excluded.artist,title=excluded.title",
+                (chat_id, source_id, artist, title, int(enabled) if source is None else None),
+            )
+        thread_id = await ensure_favorite_topic(app, chat_id)
+        with closing(history_connection()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if not favorite_intent(connection, chat_id, source_id):
+                connection.execute("DELETE FROM favorite_copies WHERE chat_id=? AND source_message_id=? AND favorite_message_id=0", (chat_id, source_id))
+                return True
+        try:
+            copied = await app.bot.copy_message(
+                chat_id=chat_id, from_chat_id=chat_id, message_id=source_id,
+                message_thread_id=thread_id, disable_notification=True,
+            )
+        except TelegramError as exc:
+            LOG.warning("Could not copy favorite %s in chat %s: %s", source_id, chat_id, exc)
+            return True
+        with closing(history_connection()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            wanted = favorite_intent(connection, chat_id, source_id)
+            connection.execute(
+                "INSERT INTO favorite_copies (chat_id,source_message_id,favorite_message_id,pending_delete,artist,title,delete_started,desired_favorite) "
+                "VALUES (?,?,?,?,?,?,0,?) ON CONFLICT(chat_id,source_message_id) DO UPDATE SET "
+                "favorite_message_id=excluded.favorite_message_id,pending_delete=excluded.pending_delete,delete_started=0,"
+                "desired_favorite=COALESCE(excluded.desired_favorite,favorite_copies.desired_favorite)",
+                (chat_id, source_id, copied.message_id, int(not wanted), artist, title, int(wanted) if source is None else None),
+            )
+        if not wanted:
+            await delete_favorite_copy(app, chat_id, source_id, copied.message_id)
         return True
 
 
@@ -972,11 +1010,11 @@ async def backfill_favorite_topic(app: Application) -> None:
         ).fetchall())
         rows.update(connection.execute(
             "SELECT chat_id, source_message_id FROM favorite_copies "
-            "WHERE favorite_message_id=0 AND pending_delete=0"
+            "WHERE favorite_message_id=0 AND (desired_favorite=1 OR (desired_favorite IS NULL AND pending_delete=0))"
         ).fetchall())
     for chat_id, source_id in rows:
         try:
-            await sync_favorite_copy(app, chat_id, source_id, True)
+            await sync_favorite_copy(app, chat_id, source_id, True, reconcile=True)
         except (sqlite3.Error, OSError, TelegramError) as exc:
             LOG.warning("Could not restore favorite %s in chat %s: %s", source_id, chat_id, exc)
         await asyncio.sleep(0.3)
@@ -1013,14 +1051,14 @@ def favorite_tracks(chat_id: int, db_path: Path = HISTORY_DB) -> list[tuple[str,
 
 
 async def artist_topic(
-    context: ContextTypes.DEFAULT_TYPE, chat_id: int, artist: str | None, *, misc: bool = False,
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, artist: str | None, *, misc: bool = False, db_path: Path = HISTORY_DB,
 ) -> int:
     """Create one Telegram topic per lead artist in a private chat."""
     name = MISC_TOPIC_NAME if misc else primary_artist(artist or "Без исполнителя")
     key = "__misc__" if misc else unicodedata.normalize("NFKC", name).casefold()
     lock = context.application.bot_data.setdefault("artist_topic_lock", asyncio.Lock())
     async with lock:
-        with closing(history_connection()) as connection:
+        with closing(history_connection(db_path)) as connection:
             row = connection.execute(
                 "SELECT message_thread_id FROM artist_topics WHERE chat_id = ? AND artist_key = ?",
                 (chat_id, key),
@@ -1028,7 +1066,7 @@ async def artist_topic(
         if row:
             return row[0]
         if key == "скриптонит":
-            with closing(history_connection()) as connection:
+            with closing(history_connection(db_path)) as connection:
                 old = connection.execute(
                     "SELECT message_thread_id FROM artist_topics WHERE chat_id = ? "
                     "AND artist_key IN ('gruppa skryptonite', 'группа скриптонит') LIMIT 1",
@@ -1042,18 +1080,32 @@ async def artist_topic(
                         )
                     return old[0]
         topic = await context.bot.create_forum_topic(chat_id=chat_id, name=name)
-        with closing(history_connection()) as connection:
-            with connection:
-                connection.execute(
-                    "INSERT INTO artist_topics (chat_id, artist_key, message_thread_id) VALUES (?, ?, ?)",
-                    (chat_id, key, topic.message_thread_id),
-                )
+        try:
+            with closing(history_connection(db_path)) as connection:
+                with connection:
+                    connection.execute(
+                        "INSERT INTO artist_topics (chat_id, artist_key, message_thread_id) VALUES (?, ?, ?)",
+                        (chat_id, key, topic.message_thread_id),
+                    )
+        except sqlite3.IntegrityError:
+            with closing(history_connection(db_path)) as connection:
+                canonical = connection.execute(
+                    "SELECT message_thread_id FROM artist_topics WHERE chat_id=? AND artist_key=?", (chat_id, key),
+                ).fetchone()
+            if canonical is None:
+                raise
+            if canonical[0] != topic.message_thread_id:
+                try:
+                    await context.bot.delete_forum_topic(chat_id=chat_id, message_thread_id=topic.message_thread_id)
+                except TelegramError:
+                    LOG.warning("Could not remove newly created empty duplicate artist topic")
+            return canonical[0]
         return topic.message_thread_id
 
 
-def artist_track_count(chat_id: int, artist: str) -> int:
+def artist_track_count(chat_id: int, artist: str, db_path: Path = HISTORY_DB) -> int:
     key = unicodedata.normalize("NFKC", primary_artist(artist)).casefold()
-    for group_artist, tracks in library_groups(chat_id):
+    for group_artist, tracks in library_groups(chat_id, db_path):
         if unicodedata.normalize("NFKC", group_artist).casefold() == key:
             return len(tracks)
     return 0
@@ -1061,9 +1113,10 @@ def artist_track_count(chat_id: int, artist: str) -> int:
 
 async def move_recent_misc_tracks(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, artist: str, misc_thread: int, artist_thread: int,
+    *, db_path: Path = HISTORY_DB,
 ) -> None:
     """Move recent tracks into a new artist topic without leaving duplicates."""
-    with closing(history_connection()) as connection:
+    with closing(history_connection(db_path)) as connection:
         rows = connection.execute(
             "SELECT video_id, artist, song_key, message_id FROM sent_tracks "
             "WHERE chat_id = ? AND message_thread_id = ? AND message_id IS NOT NULL "
@@ -1073,12 +1126,12 @@ async def move_recent_misc_tracks(
     target = unicodedata.normalize("NFKC", primary_artist(artist)).casefold()
     for video_id, saved_artist, key, old_message_id in rows:
         source_artist = saved_artist or key.partition("|")[0]
-        with closing(history_connection()) as connection:
+        with closing(history_connection(db_path)) as connection:
             title_row = connection.execute(
                 "SELECT title FROM sent_tracks WHERE chat_id = ? AND video_id = ?", (chat_id, video_id),
             ).fetchone()
         source_title = (title_row[0] if title_row else None) or ""
-        if unicodedata.normalize("NFKC", assigned_artist(chat_id, source_artist, source_title)).casefold() != target:
+        if unicodedata.normalize("NFKC", assigned_artist(chat_id, source_artist, source_title, db_path)).casefold() != target:
             continue
         try:
             copied = await context.bot.copy_message(
@@ -1090,7 +1143,7 @@ async def move_recent_misc_tracks(
             except TelegramError:
                 await context.bot.delete_message(chat_id=chat_id, message_id=copied.message_id)
                 raise
-            with closing(history_connection()) as connection:
+            with closing(history_connection(db_path)) as connection:
                 with connection:
                     connection.execute(
                         "UPDATE sent_tracks SET message_id = ?, message_thread_id = ?, sent_at = CURRENT_TIMESTAMP "
@@ -1451,8 +1504,8 @@ async def player_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 def navigation_keyboard(screen: str = "main", *, allow_web_app: bool = True) -> ReplyKeyboardMarkup:
     if screen == "main":
         rows = [["🎵 Скачать музыку"], ["🎵 Моя музыка"]]
-        if allow_web_app and (url := player_url()):
-            rows.append([KeyboardButton("🎧 Мой плеер", web_app=WebAppInfo(url=url))])
+        if allow_web_app and player_url():
+            rows.append(["🎧 Мой плеер"])
     elif screen == "download":
         rows = [["🔗 По ссылке", "🔎 Найти песню"], ["🎵 Моя музыка"], ["◀️ Назад", "🏠 Главное меню"]]
     else:
@@ -1520,6 +1573,8 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await open_shared_playlist(update, context, context.args[0][6:])
         return
     await show_main_menu(update, context)
+    if context.args and context.args[0] == "player":
+        await player_command(update, context)
 
 
 async def receive_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3154,6 +3209,32 @@ async def retry_download(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
+@asynccontextmanager
+async def delivery_guard(chat_id: int, db_path: Path = HISTORY_DB):
+    """Serialize final send/record across bot and Mini App worker processes."""
+    try:
+        import fcntl
+    except ImportError:  # Native Windows retains the existing in-process bot lock.
+        yield
+        return
+    directory = Path(db_path).parent / ".delivery-locks"
+    directory.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(directory / f"{int(chat_id)}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    acquired = False
+    try:
+        while not acquired:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+            except BlockingIOError:
+                await asyncio.sleep(0.05)
+        yield
+    finally:
+        if acquired:
+            fcntl.flock(descriptor, fcntl.LOCK_UN)
+        os.close(descriptor)
+
+
 def queue_delivery(
     update, query, context, urls, media_type, source_chat_id, source_message_id,
     known_keys=None, *, job_id=None, quality=None,
@@ -3224,7 +3305,9 @@ async def deliver_media(
                     lock = context.application.bot_data.setdefault(
                         f"delivery_lock:{source_chat_id}", asyncio.Lock()
                     )
-                    async with lock:
+                    async with lock, delivery_guard(
+                        source_chat_id, db_path=context.application.bot_data.get("history_db_path", HISTORY_DB),
+                    ):
                         if state["cancelled"]:
                             break
                         if already_sent(source_chat_id, url, song_key(artist, title)):
@@ -4203,6 +4286,10 @@ async def configure_commands(app: Application) -> None:
             BotCommand("share", "Поделиться подборкой MP3"),
             BotCommand("unshare", "Закрыть доступ к подборке"),
         ])
+        url = player_url()
+        await app.bot.set_chat_menu_button(menu_button=(
+            MenuButtonWebApp(text="Listen!", web_app=WebAppInfo(url=url)) if url else MenuButtonCommands()
+        ))
     except TelegramError as exc:
         LOG.warning("Could not update bot commands: %s", exc)
     resume_transient_cleanup(app.bot)

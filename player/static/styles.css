@@ -598,6 +598,26 @@ h2 {
   padding:13px 23px;
   margin-top:22px;
 }
+.gate-actions {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  flex-wrap:wrap;
+  gap:8px 18px;
+  margin-top:22px;
+}
+.gate-actions .primary-button {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:9px;
+  text-decoration:none;
+  margin-top:0;
+}
+.gate-actions .primary-button .icon {
+  width:20px;
+  height:20px;
+}
 .now-playing {
   position:fixed;
   bottom:0;
@@ -886,3 +906,162 @@ h2 {
     scroll-behavior:auto!important;
   }
 }
+
+/* Keep browsing and per-track actions usable in a narrow Telegram webview. */
+body {
+  padding-top:max(env(safe-area-inset-top,0px),var(--player-safe-top,0px));
+}
+.shell {
+  padding-left:max(22px,var(--player-safe-left,0px));
+  padding-right:max(22px,var(--player-safe-right,0px));
+}
+.header-chat {
+  border:1px solid var(--border);
+  background:var(--surface);
+  border-radius:100px;
+  font-size:13px;
+  padding:10px 14px;
+  min-height:44px;
+  flex-shrink:0;
+}
+.tabs {
+  position:sticky;
+  top:max(env(safe-area-inset-top,0px),var(--player-safe-top,0px));
+  z-index:3;
+  background:#101714f5;
+}
+.tab {
+  flex-direction:column;
+  gap:5px;
+  font-size:11px;
+  padding:8px 2px;
+  min-width:0;
+}
+.row-controls {
+  display:flex;
+  flex-shrink:0;
+  align-items:center;
+  gap:1px;
+}
+.row-more {
+  min-width:32px;
+  padding:3px;
+}
+.row-more .icon {width:20px;height:20px;}
+.favorite-label {color:var(--accent);font-size:11px;}
+.chip {
+  border:1px solid var(--border);
+  background:var(--surface);
+  color:var(--muted);
+  border-radius:11px;
+  min-height:44px;
+  padding:9px 12px;
+  font-size:13px;
+  line-height:1.4;
+  overflow-wrap:anywhere;
+}
+.chip[aria-pressed="true"], .playlist-card.selected {
+  color:var(--accent);
+  border-color:#c4f49a88;
+  background:#c4f49a0b;
+}
+.library-options,.detail-preferences,.playlist-actions,.queue-actions {
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  align-items:center;
+}
+.library-options {justify-content:space-between;margin:16px 0 3px;}
+.library-options select {
+  max-width:150px;
+  min-height:44px;
+  border:0;
+  background:transparent;
+  color:var(--muted);
+  font-size:13px;
+}
+.detail-preferences {margin-top:22px;}
+.playlist-actions {margin-bottom:12px;}
+.playlist-actions .text-button {font-size:13px;padding:8px 0;margin:0 15px 0 0;}
+.playlist-list {display:flex;flex-direction:column;gap:9px;margin-bottom:25px;}
+.playlist-card {
+  text-align:left;
+  display:grid;
+  grid-template-columns:28px minmax(0,1fr);
+  gap:5px 12px;
+  padding:17px;
+  border:1px solid var(--border);
+  border-radius:15px;
+  background:var(--surface);
+}
+.playlist-card strong {font-size:16px;line-height:1.5;overflow-wrap:anywhere;}
+.playlist-card .secondary {grid-column:2;font-size:12px;}
+#playlist-title {margin:0;overflow-wrap:anywhere;min-width:0;}
+#playlist-play {flex-shrink:0;}
+.menu-action {
+  display:block;
+  width:100%;
+  border:1px solid var(--border);
+  background:var(--surface-raised);
+  color:var(--text);
+  padding:14px;
+  margin:10px 0;
+  min-height:48px;
+  text-align:left;
+  border-radius:12px;
+  font-size:15px;
+  line-height:1.5;
+  overflow-wrap:anywhere;
+}
+.action-error {color:var(--danger);font-size:14px;line-height:1.5;}
+.name-form label {display:flex;flex-direction:column;gap:8px;}
+.name-form input {
+  width:100%;
+  border:1px solid var(--border);
+  background:var(--bg);
+  color:var(--text);
+  padding:14px;
+  border-radius:12px;
+  font:inherit;
+}
+.queue-entry {border-bottom:1px solid var(--border);padding-bottom:15px;}
+.queue-entry .track-art {display:none;}
+.queue-entry .track-row {border-bottom:0;gap:8px;}
+.queue-actions {justify-content:flex-end;}
+.discover-form {display:flex;flex-wrap:wrap;gap:10px;align-items:center;}
+.discover-form .search-field {flex:1;min-width:210px;}
+.discover-form .primary-button {margin:0;min-height:50px;}
+.discovery-row {display:flex;gap:14px;align-items:center;border-bottom:1px solid var(--border);padding:17px 0;}
+.discovery-row .chip {max-width:110px;flex-shrink:0;}
+.now-playing {
+  padding-bottom:calc(11px + max(env(safe-area-inset-bottom,0px),var(--player-safe-bottom,0px)));
+  padding-left:max(22px,var(--player-safe-left,0px));
+  padding-right:max(22px,var(--player-safe-right,0px));
+}
+@media(min-width:640px) {
+  .tab {flex-direction:row;font-size:13px;gap:7px;padding:8px;}
+  .tabs {max-width:none;}
+}
+@media(max-width:355px) {
+  .shell,.now-playing {padding-left:max(16px,var(--player-safe-left,0px));padding-right:max(16px,var(--player-safe-right,0px));}
+  .track-row {gap:8px;}
+  .track-row>.track-art {width:34px;height:34px;font-size:15px;border-radius:10px;}
+  .row-controls {flex-direction:column;gap:0;}
+  .row-more {min-height:32px;}
+  .discovery-row {gap:10px;}
+  .discovery-row .chip {max-width:90px;padding:9px;}
+}
+.refresh-button {font-size:24px;line-height:1;min-width:40px;min-height:44px;border:0;background:none;color:var(--muted);padding:5px;}
+.list-toolbar #visible-count {margin-left:auto;}
+.brand-header {position:sticky;top:max(env(safe-area-inset-top,0px),var(--player-safe-top,0px));z-index:5;background:var(--bg);padding:6px 0;}
+.tabs {top:calc(62px + max(env(safe-area-inset-top,0px),var(--player-safe-top,0px)));}
+.chat-hint {position:fixed;top:calc(74px + max(env(safe-area-inset-top,0px),var(--player-safe-top,0px)));left:16px;right:16px;max-width:600px;margin:auto;z-index:8;border:1px solid var(--accent);background:var(--surface);color:var(--text);border-radius:14px;padding:16px;font-size:14px;line-height:1.6;box-shadow:0 10px 40px #0008;}
+.queue-current {color:var(--accent);font-size:16px;line-height:1.6;overflow-wrap:anywhere;margin:0 0 23px;}
+.queue-context-label {margin-top:25px;}
+.queue-context-track {color:var(--muted);font-size:13px;line-height:1.6;overflow-wrap:anywhere;border-top:1px solid var(--border);padding-top:11px;}
+/* Flex children must shrink/wrap inside the actual 320px viewport. */
+.list-toolbar {flex-wrap:wrap;min-width:0;}
+.artist-filter {flex:1 1 160px;min-width:0;max-width:100%;}
+.artist-filter select {width:100%;min-width:0;}
+.list-toolbar #visible-count {flex:0 0 auto;margin-left:0;}
+.list-toolbar .refresh-button {flex:0 0 40px;}

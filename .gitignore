@@ -6,6 +6,7 @@ bot.log
 bot.pid
 downloads.sqlite3*
 data/
+.delivery-locks/
 .DS_Store
 NOTES.md
 resort_existing.py

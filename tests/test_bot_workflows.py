@@ -32,6 +32,10 @@ class FakeBot:
         self.files = {}
         self.documents = []
         self.messages = []
+        self.menu_buttons = []
+
+    async def set_chat_menu_button(self, **kwargs):
+        self.menu_buttons.append(kwargs["menu_button"])
 
     async def get_me(self):
         return SimpleNamespace(has_topics_enabled=self.topics_enabled, username="musica_test_bot")
@@ -131,6 +135,7 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
             bot=self.fake_bot, application=FakeApplication(), user_data={}
         )
         self.context.application.bot = self.fake_bot
+        self.context.application.bot_data["history_db_path"] = self.db
 
     async def asyncTearDown(self):
         self.connection_patch.stop()
@@ -297,7 +302,8 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(any(button.web_app for row in bot.navigation_keyboard().keyboard for button in row))
         with patch.dict(bot.os.environ, {"TELEGA_PLAYER_URL": "https://player.test/"}):
             markup = bot.navigation_keyboard()
-            self.assertEqual(markup.keyboard[-1][0].web_app.url, "https://player.test")
+            self.assertEqual(markup.keyboard[-1][0].text, "🎧 Мой плеер")
+            self.assertIsNone(markup.keyboard[-1][0].web_app)
             update = self.navigation_update("/player")
             await bot.player_command(update, self.context)
             self.assertEqual(update.effective_message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].web_app.url,
@@ -307,6 +313,62 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(any(button.web_app for row in update.effective_message.reply_text.await_args.kwargs["reply_markup"].keyboard for button in row))
             await bot.player_command(update, self.context)
             self.assertIn("личном чате", update.effective_message.reply_text.await_args.args[0])
+
+    async def test_player_text_button_routes_to_authenticated_inline_launch(self):
+        update = self.navigation_update("🎧 Мой плеер")
+        with patch.dict(bot.os.environ, {"TELEGA_PLAYER_URL": "https://player.test"}):
+            await bot.receive_text(update, self.context)
+        markup = update.effective_message.reply_text.await_args.kwargs["reply_markup"]
+        self.assertEqual(markup.inline_keyboard[0][0].web_app.url, "https://player.test")
+        self.assertIn(update.effective_message.message_id, self.fake_bot.deleted)
+
+    async def test_listen_menu_button_configured_and_missing_url_restores_commands(self):
+        self.fake_bot.set_my_commands = AsyncMock()
+        for url in ("https://player.test", ""):
+            with self.subTest(url=url), patch.dict(bot.os.environ, {"TELEGA_PLAYER_URL": url}), \
+                 patch.object(bot, "resume_transient_cleanup"), \
+                 patch.object(bot, "resume_pending_shared_syncs", new_callable=AsyncMock), \
+                 patch.object(bot, "start_reaction_listener", new_callable=AsyncMock), \
+                 patch.object(bot, "reconcile_favorite_topic", new_callable=AsyncMock):
+                await bot.configure_commands(self.context.application)
+                await asyncio.sleep(0)
+            menu = self.fake_bot.menu_buttons[-1]
+            if url:
+                self.assertEqual(menu.type, "web_app")
+                self.assertEqual(menu.text, "Listen!")
+                self.assertEqual(menu.web_app.url, url)
+            else:
+                self.assertEqual(menu.type, "commands")
+            commands = self.fake_bot.set_my_commands.await_args.args[0]
+            self.assertEqual(commands[0].command, "menu")
+            self.assertIn("artists", [command.command for command in commands])
+
+    async def test_artist_topic_cross_process_insert_race_uses_canonical_topic(self):
+        async def create_forum_topic(**kwargs):
+            with closing(bot.history_connection(self.db)) as connection, connection:
+                connection.execute("INSERT INTO artist_topics VALUES (7,'artist',777)")
+            return SimpleNamespace(message_thread_id=888)
+        self.fake_bot.create_forum_topic = AsyncMock(side_effect=create_forum_topic)
+        self.fake_bot.delete_forum_topic = AsyncMock()
+        topic = await bot.artist_topic(self.context, 7, "Artist", db_path=self.db)
+        self.assertEqual(topic, 777)
+        self.fake_bot.delete_forum_topic.assert_awaited_once_with(chat_id=7, message_thread_id=888)
+        with closing(bot.history_connection(self.db)) as connection:
+            self.assertEqual(connection.execute("SELECT message_thread_id FROM artist_topics").fetchall(), [(777,)])
+
+    async def test_start_player_refreshes_reply_keyboard_then_sends_inline_launch(self):
+        update = self.navigation_update("/start player")
+        self.context.args = ["player"]
+        with patch.dict(bot.os.environ, {"TELEGA_PLAYER_URL": "https://player.test"}), \
+             patch.object(bot, "open_shared_playlist", new_callable=AsyncMock) as share:
+            await bot.start(update, self.context)
+        share.assert_not_awaited()
+        calls = update.effective_message.reply_text.await_args_list
+        self.assertEqual(len(calls), 2)
+        keyboard = calls[0].kwargs["reply_markup"]
+        self.assertEqual(keyboard.keyboard[-1][0].text, "🎧 Мой плеер")
+        self.assertFalse(any(button.web_app for row in keyboard.keyboard for button in row))
+        self.assertEqual(calls[1].kwargs["reply_markup"].inline_keyboard[0][0].web_app.url, "https://player.test")
 
     async def test_navigation_replaces_old_prompts_and_deletes_button_taps_before_search(self):
         def update(text, incoming, reply):
