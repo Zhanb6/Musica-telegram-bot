@@ -14,3 +14,38 @@ export function discoveryTarget(value) {
   // Keep the selected video exactly; the server validates and normalizes it.
   return { kind: 'link', url: url.href };
 }
+
+export function discoveryIdentity(value) {
+  try {
+    const target = discoveryTarget(value);
+    if (target.kind !== 'link') return null;
+    const url = new URL(target.url);
+    const parts = url.pathname.split('/').filter(Boolean);
+    const id = url.hostname.endsWith('youtu.be') ? parts[0] : url.pathname === '/watch' ? url.searchParams.get('v') : ['shorts', 'embed', 'live'].includes(parts[0]) ? parts[1] : null;
+    return typeof id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+  } catch { return null; }
+}
+
+export function localSearchTracks(tracks, query) {
+  const words = query.trim().toLocaleLowerCase('ru').split(/\s+/).filter(Boolean);
+  if (query.trim().length < 2 || !words.length) return [];
+  return tracks.filter(track => {
+    const text = `${track.title} ${track.artist} ${track.performer || ''}`.toLocaleLowerCase('ru');
+    return words.every(word => text.includes(word));
+  });
+}
+
+function recentSearches(value) {
+  return [...new Map((Array.isArray(value) ? value : []).filter(query => typeof query === 'string' && query.trim().length >= 2 && query.trim().length <= 300).map(query => [query.trim().toLocaleLowerCase('ru'), query.trim()])).values()].slice(0, 8);
+}
+
+export function readSearchRecents(storage, userId) {
+  if (!/^\d+$/.test(String(userId))) return [];
+  try { return recentSearches(JSON.parse(storage?.getItem(`musica.search.v1.${userId}`))); } catch { return []; }
+}
+
+export function rememberSearch(storage, userId, query, previous = []) {
+  const next = recentSearches([query, ...previous.filter(item => typeof item !== 'string' || item.trim().toLocaleLowerCase('ru') !== query.trim().toLocaleLowerCase('ru'))]);
+  if (/^\d+$/.test(String(userId))) { try { storage?.setItem(`musica.search.v1.${userId}`, JSON.stringify(next)); } catch {} }
+  return next;
+}

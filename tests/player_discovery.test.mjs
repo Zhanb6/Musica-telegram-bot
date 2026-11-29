@@ -22,3 +22,53 @@ test('invalid and foreign links report a clear error instead of searching for un
     assert.throws(() => discoveryTarget(value), /ссылк/);
   }
 });
+
+const extras = await import('../player/static/discovery.mjs');
+
+test('video identity normalizes link variants and rejects playlist-only, foreign and malformed URLs', () => {
+  for (const link of ['https://youtu.be/dQw4w9WgXcQ?t=4', 'youtube.com/watch?v=dQw4w9WgXcQ&list=x', 'https://www.youtube.com/shorts/dQw4w9WgXcQ']) assert.equal(extras.discoveryIdentity(link), 'dQw4w9WgXcQ');
+  for (const link of ['https://example.com/dQw4w9WgXcQ', 'https://youtube.com/playlist?list=x', 'https://youtu.be/bad', 'song title']) assert.equal(extras.discoveryIdentity(link), null);
+});
+
+test('local search matches all words across title and performer without mutating tracks', () => {
+  const tracks = [{ id: 'one', title: 'Song title', artist: 'Artist', performer: 'Guest' }, { id: 'two', title: 'Other', artist: 'Artist' }];
+  assert.deepEqual(extras.localSearchTracks(tracks, 'GUEST song').map(t => t.id), ['one']);
+  assert.deepEqual(extras.localSearchTracks(tracks, 'a'), []); assert.equal(tracks.length, 2);
+});
+
+test('recent searches are owner scoped, bounded, deduplicated and tolerate broken storage', () => {
+  const values = new Map(); const storage = { getItem: key => values.get(key), setItem: (key, value) => values.set(key, value) };
+  let recent = [];
+  for (let i = 0; i < 12; i++) recent = extras.rememberSearch(storage, '111', `Query ${i}`, recent);
+  recent = extras.rememberSearch(storage, '111', 'QUERY 10', recent);
+  assert.equal(recent.length, 8); assert.equal(recent[0], 'QUERY 10'); assert.equal(recent.filter(q => q.toLowerCase() === 'query 10').length, 1);
+  assert.deepEqual(extras.readSearchRecents(storage, '222'), []);
+  assert.deepEqual(extras.readSearchRecents(storage, '111'), recent);
+  values.set('musica.search.v1.111', JSON.stringify([null, {}, 3, 'ok', '', 'x'.repeat(301)]));
+  assert.deepEqual(extras.readSearchRecents(storage, '111'), ['ok']);
+  values.set('musica.search.v1.111', 'broken'); assert.deepEqual(extras.readSearchRecents(storage, '111'), []);
+  const broken = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } };
+  assert.deepEqual(extras.readSearchRecents(broken, '111'), []);
+  assert.deepEqual(extras.rememberSearch(broken, '111', 'Song', []), ['Song']);
+});
+
+test('real search consumer ignores a stale response after input changes and serializes server searches', async () => {
+  const vm = await import('node:vm'); const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../player/static/app.js', import.meta.url), 'utf8');
+  const consumer = source.slice(source.indexOf('async function searchMusic('), source.indexOf('\nasync function addMusic('));
+  const state = { searchRequest: 0, searchResults: [], searchRecents: [], searchFlight: null, tracks: [], userId: '111' };
+  const nodes = { 'discover-query': { value: 'old search' }, 'discover-status': {} };
+  const pending = []; const paths = [];
+  const context = vm.createContext({ state, $: id => nodes[id], discoveryTarget, discoveryIdentity: extras.discoveryIdentity,
+    localSearchTracks: extras.localSearchTracks, searchStorage: () => null, rememberSearch: () => [], renderSearchRecents() {}, renderDiscover() {}, refreshLibrary() {},
+    request: path => { paths.push(path); return new Promise(resolve => pending.push(resolve)); },
+  });
+  vm.runInContext(consumer, context);
+  const first = context.searchMusic({ preventDefault() {} });
+  nodes['discover-query'].value = 'new search'; state.searchRequest++;
+  const second = context.searchMusic({ preventDefault() {} }); assert.equal(paths.length, 1);
+  pending[0]({ results: [{ id: 'old-result' }] }); await first; await Promise.resolve();
+  assert.equal(paths.length, 2); assert.equal(state.searchResults.length, 0);
+  pending[1]({ results: [{ id: 'new-result' }] }); await second;
+  assert.equal(state.searchResults[0].id, 'new-result');
+});

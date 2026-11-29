@@ -70,9 +70,10 @@
       </section>
 
       <section id="discover-view" class="view" hidden>
-        <div class="section-heading"><div><p class="eyebrow">НАЙДИ СВОЙ СЛЕДУЮЩИЙ ТРЕК</p><h1>Новая музыка</h1></div></div>
+        <div class="section-heading"><div><p class="eyebrow">НАЙДИ СВОЙ СЛЕДУЮЩИЙ ТРЕК</p><h1>Поиск</h1></div></div>
         <p class="section-description">Найди песню или вставь ссылку YouTube. Добавленная музыка сохранится в твоей библиотеке.</p>
-        <form id="discover-form" class="discover-form"><label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="discover-query" type="search" required minlength="2" maxlength="300" placeholder="Песня, артист или ссылка" aria-label="Поиск новой музыки"></label><button id="discover-submit" class="primary-button" type="submit">Найти</button></form>
+        <form id="discover-form" class="discover-form"><label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="discover-query" type="search" required minlength="2" maxlength="300" placeholder="Песня, артист или ссылка" aria-label="Поиск музыки"></label><button id="discover-submit" class="primary-button" type="submit">Найти</button></form>
+        <div id="discover-recents" class="search-recents" aria-label="Недавние поиски" hidden></div>
         <p id="discover-status" class="section-description" role="status">Введи название или исполнителя.</p><div id="discover-results" class="track-list"></div>
       </section>
       <section id="playlists-view" class="view" hidden>
@@ -97,6 +98,7 @@
     <div class="player-content">
       <button id="show-track-details" class="player-track" aria-haspopup="dialog" aria-label="Название и исполнитель целиком"><span id="player-art" class="track-art player-art" aria-hidden="true">m.</span><span class="player-titles"><strong id="player-title">Выбери песню</strong><span id="player-artist"></span></span><svg class="icon details-indicator"><use href="#i-arrow"/></svg></button>
       <div class="playback-controls"><button id="previous" class="icon-button" aria-label="Предыдущая песня"><svg class="icon"><use href="#i-prev"/></svg></button><button id="toggle-play" class="main-play" aria-label="Воспроизвести"><svg class="icon"><use href="#i-play"/></svg></button><button id="next" class="icon-button" aria-label="Следующая песня"><svg class="icon"><use href="#i-next"/></svg></button></div>
+      <div class="mini-timeline"><span id="mini-time">0:00 / —:—</span><span class="mini-progress" aria-hidden="true"><span id="mini-progress-fill"></span></span></div>
       <div class="seek-control"><input id="seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Позиция воспроизведения" disabled><div class="time-labels"><span id="elapsed">0:00</span><span id="player-status" aria-live="polite"></span><span id="duration">0:00</span></div></div>
     </div>
   </section>
@@ -104,12 +106,14 @@
     <div class="details-header"><span class="sheet-drag-handle" aria-hidden="true"></span><span id="full-player-heading" class="eyebrow">ПЛЕЕР</span><button id="close-track-details" class="icon-button" aria-label="Закрыть сведения о песне"><svg class="icon"><use href="#i-close"/></svg></button></div>
     <div id="full-player-body" class="details-body">
       <div id="full-player-art" class="track-art full-player-art" aria-hidden="true"></div>
-      <div class="full-title-line"><div><h2 id="detail-title" tabindex="-1"></h2><p id="detail-artist"></p></div><button id="full-favorite" class="icon-button" aria-label="Добавить в избранное" aria-pressed="false"><svg class="icon"><use href="#i-heart"/></svg></button></div><span id="detail-duration" class="secondary"></span>
+      <p id="output-status" class="output-status" role="status" hidden></p>
+
     </div>
     <div class="full-transport">
+      <div class="full-metadata"><div class="full-title-line"><div><h2 id="detail-title" tabindex="-1"></h2><p id="detail-artist"></p></div><button id="full-favorite" class="icon-button" aria-label="Добавить в избранное" aria-pressed="false"><svg class="icon"><use href="#i-heart"/></svg></button></div><span id="detail-duration" class="secondary"></span></div>
       <div class="seek-control full-seek"><input id="full-seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Позиция песни в большом плеере" disabled><div class="time-labels"><span id="full-elapsed">0:00</span><span id="full-status" role="status"></span><span id="full-duration">0:00</span></div></div>
-      <div class="full-playback-controls"><button id="shuffle" class="icon-button" aria-label="Перемешивание" aria-pressed="false"><svg class="icon"><use href="#i-shuffle"/></svg></button><button id="full-previous" class="icon-button" aria-label="Предыдущая песня"><svg class="icon"><use href="#i-prev"/></svg></button><button id="full-play" class="full-play"><svg class="icon"><use href="#i-play"/></svg><span>Играть</span></button><button id="full-next" class="icon-button" aria-label="Следующая песня"><svg class="icon"><use href="#i-next"/></svg></button><button id="repeat" class="icon-button" aria-label="Повтор: выключен"><svg class="icon"><use href="#i-repeat"/></svg></button></div>
-      <p id="output-status" class="output-status" role="status" hidden></p><div class="player-utilities"><button id="output-device" class="icon-button" aria-label="Устройство воспроизведения"><svg class="icon"><use href="#i-device"/></svg><span>Устройство</span></button><button id="show-queue" class="icon-button" aria-label="Открыть очередь"><svg class="icon"><use href="#i-list"/></svg><span>Очередь</span></button><button id="current-actions" class="icon-button" aria-label="Действия с песней"><svg class="icon"><use href="#i-more"/></svg><span>Ещё</span></button></div>
+      <div class="full-playback-controls"><button id="shuffle" class="icon-button" aria-label="Перемешивание" aria-pressed="false"><svg class="icon"><use href="#i-shuffle"/></svg></button><button id="full-previous" class="icon-button" aria-label="Предыдущая песня"><svg class="icon"><use href="#i-prev"/></svg></button><button id="full-play" class="full-play"><svg class="icon"><use href="#i-play"/></svg></button><button id="full-next" class="icon-button" aria-label="Следующая песня"><svg class="icon"><use href="#i-next"/></svg></button><button id="repeat" class="icon-button" aria-label="Повтор: выключен"><svg class="icon"><use href="#i-repeat"/></svg></button></div>
+      <div class="player-utilities"><button id="output-device" class="icon-button" aria-label="Устройство воспроизведения"><svg class="icon"><use href="#i-device"/></svg><span>Устройство</span></button><button id="show-queue" class="icon-button" aria-label="Открыть очередь"><svg class="icon"><use href="#i-list"/></svg><span>Очередь</span></button><button id="current-actions" class="icon-button" aria-label="Действия с песней"><svg class="icon"><use href="#i-more"/></svg><span>Ещё</span></button></div>
     </div>
   </dialog>
   <dialog id="action-dialog" tabindex="-1" class="track-details" aria-labelledby="action-title"><div class="details-header"><span class="sheet-drag-handle" aria-hidden="true"></span><span class="eyebrow">ТВОЯ МУЗЫКА</span><button id="close-action" class="icon-button" aria-label="Закрыть"><svg class="icon"><use href="#i-close"/></svg></button></div><div id="action-body" class="details-body"><div id="action-song" class="action-song" hidden></div><h2 id="action-title" tabindex="-1"></h2><div id="action-content"></div></div></dialog>

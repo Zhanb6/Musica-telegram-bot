@@ -17,7 +17,7 @@ function setup({ current = null, audio = null, supported = true, preserveOrder =
   const track = { id: 'one', title: 'Whole song title', artist: 'Topic artist', performer: 'Artist and guest', supported };
   const other = { id: 'two' };
   const queue = [track, other];
-  const state = { current, audio, filtered: queue };
+  const state = { current, audio, filtered: queue, musicIntent: 0 };
   const calls = [];
   let selection = null;
   const context = vm.createContext({
@@ -31,9 +31,10 @@ function setup({ current = null, audio = null, supported = true, preserveOrder =
     playTrack: t => calls.push(['play', t.id]),
     openTrackActions: (t, playlist, tracks) => calls.push(['more', t.id, playlist, tracks]),
   });
-  vm.runInContext('var makeRow = ' + rowSource + ';', context);
+  const intent = source.slice(source.indexOf('function noteMusicSelection('), source.indexOf('\nfunction trackRow('));
+  vm.runInContext(intent + 'var makeRow = ' + rowSource + ';', context);
   const row = context.makeRow(track, queue, 'playlist', preserveOrder);
-  return { row, play: row.children[0], more: row.children[1], calls, queue, select: value => { selection = value; } };
+  return { state, row, play: row.children[0], more: row.children[1], calls, queue, select: value => { selection = value; } };
 }
 test('one song button contains cover and all text, adjacent menu stays independent', () => {
   const { row, play, more, calls, queue } = setup();
@@ -56,6 +57,7 @@ test('current playing row keeps playing, paused row resumes without resetting co
   const active = setup({ current: { id: 'one' }, audio: { paused: false } });
   active.play.fire('click');
   assert.deepEqual(active.calls, []);
+  assert.equal(active.state.musicIntent, 1); // Keeping the current song is still a new explicit selection.
   assert.equal(active.play.attrs['aria-pressed'], 'true');
   const paused = setup({ current: { id: 'one' }, audio: { paused: true } });
   paused.play.fire('click');
@@ -117,7 +119,7 @@ for (const fromPlaylist of [false, true]) for (const otherPlaying of [false, tru
     let operations = [];
     const played = [];
     const context = vm.createContext({
-      state, preview, initial, $: element, telegram: null,
+      state, preview, initial, $: element, telegram: null, noteMusicSelection() {},
       openActions: () => { operations = []; return { append() {} }; },
       textElement: () => ({ append() {}, setAttribute() {} }), updateTrackDetails() {}, decorateTrackArt() {},
       openSheet: dialog => dialog.showModal(), closeSheet: dialog => dialog.close(),

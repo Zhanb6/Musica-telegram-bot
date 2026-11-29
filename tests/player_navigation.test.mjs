@@ -74,14 +74,13 @@ for (const kind of ['artists', 'playlists']) {
     });
     vm.runInContext(navigation + back, context);
     context.switchTab('library');
-    context.switchTab(kind);
-    context.goBack(); // Leave A's detail; the next visit starts from another list position.
-    state[selection] = 'B'; state[origin] = 700; window.scrollY = 70;
-    context.switchTab('discover');
-    scrolls.length = 0;
-    const restored = [];
-    for (let index = 0; index < 5; index++) { context.goBack(); restored.push(window.scrollY); }
-    assert.deepEqual(restored, [70, 700, 0, 100, 200]);
+    // The earlier entry owns its origin even if later state changes overwrite the globals.
+    state[origin] = 700; window.scrollY = 70;
+    context.goBack();
+    assert.equal(window.scrollY, 100);
+    assert.equal(state[selection], 'A');
+    context.goBack();
+    assert.equal(window.scrollY, 200);
     assert.equal(state[selection], null);
     assert.equal(state[origin], 200);
     assert.equal(state.audio, audio);
@@ -99,4 +98,25 @@ test('restoring an older navigation entry defaults omitted list origins safely',
   });
   vm.runInContext(back, context); context.goBack();
   assert.equal(state.artistListScrollY, 0); assert.equal(state.playlistListScrollY, 0);
+});
+
+test('revisiting roots collapses cycles so Back always exhausts after tab cycling', async () => {
+  const source = await readFile(new URL('../player/static/app.js', import.meta.url), 'utf8');
+  const navigation = source.slice(source.indexOf('function switchTab('), source.indexOf('\nfunction updateTelegramInsets('));
+  const back = source.slice(source.indexOf('function canGoBack('), source.indexOf("$('back-to-artists').addEventListener"));
+  const state = { tab: 'artists', selectedArtist: null, selectedPlaylist: null, artistListScrollY: 0, playlistListScrollY: 0 };
+  const history = [];
+  const window = { scrollX: 0, scrollY: 0, scrollTo() {} };
+  const context = vm.createContext({ state, navigationHistory: history, compactSearchRestore: null, window, telegram: null,
+    document: { querySelectorAll: () => [] }, $: () => ({}), topSheet: () => null,
+    renderLibrary() {}, renderPlaylists() {}, loadStats() {}, requestAnimationFrame: callback => callback(),
+  });
+  vm.runInContext(navigation + back, context);
+  for (let repeat = 0; repeat < 25; repeat++) for (const tab of ['library', 'discover', 'artists', 'playlists', 'stats', 'library']) context.switchTab(tab);
+  assert.equal(new Set(history.map(entry => entry.tab)).size, history.length);
+  assert.ok(history.length <= 4);
+  let clicks = 0;
+  while (context.canGoBack() && clicks < 10) { context.goBack(); clicks++; }
+  assert.ok(clicks <= 4); assert.equal(context.canGoBack(), false);
+  const tab = state.tab; context.goBack(); assert.equal(state.tab, tab);
 });

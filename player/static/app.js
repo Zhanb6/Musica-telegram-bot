@@ -5,7 +5,7 @@ import { PlaybackReporter, SerialTransport } from './telemetry.mjs';
 import { previewPlayback } from './preview.mjs';
 import { keyboardViewport, keyboardEditorFrame } from './viewport.mjs';
 import { libraryTracks, groupArtists, ownedArtistTopics } from './library.mjs';
-import { discoveryTarget } from './discovery.mjs';
+import { discoveryTarget, discoveryIdentity, localSearchTracks, readSearchRecents, rememberSearch } from './discovery.mjs';
 import { validatePreferences, nextPlayback, consumeQueuedRequest, queueRequestIsCurrent, shuffledQueue, upcomingPlayback } from './preferences.mjs';
 
 const $ = id => document.getElementById(id);
@@ -13,11 +13,11 @@ const telegram = window.Telegram?.WebApp;
 const BOT_LAUNCH_URL = 'https://t.me/Musica_Downloadbot?start=player';
 const navigationHistory = [];
 const state = {
-  csrf: null, tracks: [], filtered: [], collectionTracks: [], tab: 'artists', period: '7d',
+  csrf: null, sessionGeneration: 0, tracks: [], filtered: [], collectionTracks: [], tab: 'artists', period: '7d',
   current: null, currentFromQueue: false, audio: null, reporter: null, detachAudio: null, generation: 0,
   seeking: false, seekTarget: null, statsRequest: 0,
   userId: null, preferences: { queue: [], context: [], contextTrack: null, shuffle: false, repeat: 'off', sort: 'recent' },
-  selectedArtist: null, artistListScrollY: 0, playlistListScrollY: 0, artistTopics: new Map(), preview: null, previewContext: [], previewFollowsCurrent: false, actionView: null, queueRevision: 0, favorites: new Set(), onlyFavorites: false, playlists: [], selectedPlaylist: null, searchRequest: 0, addJobs: new Map(),
+  selectedArtist: null, artistListScrollY: 0, playlistListScrollY: 0, artistTopics: new Map(), preview: null, previewContext: [], previewFollowsCurrent: false, actionView: null, queueRevision: 0, favorites: new Set(), onlyFavorites: false, playlists: [], selectedPlaylist: null, searchRequest: 0, searchQuery: '', searchResults: [], searchRecents: [], searchFlight: null, musicIntent: 0, addJobs: new Map(),
 };
 
 function icon(name) {
@@ -81,6 +81,7 @@ function notice(message) {
 }
 
 function authFailed(message, title = 'Открой плеер через бота') {
+  state.sessionGeneration++;
   state.audio?.pause();
   state.csrf = null;
   closeSheet($('track-details'), { immediate: true }); closeSheet($('action-dialog'), { immediate: true });
@@ -95,6 +96,7 @@ function authFailed(message, title = 'Открой плеер через бот�
 }
 
 async function request(path, payload, { keepalive = false } = {}) {
+  const owner = state.userId, generation = state.sessionGeneration, csrf = state.csrf;
   const headers = {};
   if (payload !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -112,7 +114,7 @@ async function request(path, payload, { keepalive = false } = {}) {
     error.status = response.status;
     error.code = body.error?.code;
     error.retryAfter = Number(response.headers.get('Retry-After')) || 0;
-    if (response.status === 401 && path !== '/api/auth') {
+    if (response.status === 401 && path !== '/api/auth' && owner === state.userId && generation === state.sessionGeneration && csrf === state.csrf) {
       authFailed('Сессия закончилась. Открой «🎧 Мой плеер» в боте заново.');
     }
     throw error;
@@ -121,6 +123,8 @@ async function request(path, payload, { keepalive = false } = {}) {
 }
 
 const transport = new SerialTransport(request);
+
+function noteMusicSelection() { return ++state.musicIntent; }
 
 function trackRow(track, queue = state.filtered, playlistId = null, preserveOrder = false) {
   const row = document.createElement('article');
@@ -151,6 +155,7 @@ function trackRow(track, queue = state.filtered, playlistId = null, preserveOrde
     const moved = pointer?.moved; pointer = null;
     const selection = window.getSelection?.();
     if ((event.detail !== 0 && moved) || (selection?.toString() && play.contains(selection.anchorNode))) return;
+    noteMusicSelection();
     if (state.current?.id === track.id) { if (state.audio?.paused) togglePlay(); }
     else { setContext(queue.map(item => item.id), !preserveOrder, track.id); playTrack(track); }
   });
@@ -252,6 +257,7 @@ function renderCollectionPlayback() {
 }
 
 function playCollection() {
+  noteMusicSelection();
   if (collectionIsCurrent() && state.audio) { togglePlay(); return; }
   const ids = state.collectionTracks.filter(track => track.supported !== false).map(track => track.id);
   if (!ids.length) return;
@@ -265,7 +271,7 @@ function renderPlaybackState() {
   const playing = audio && !audio.paused && !audio.ended;
   $('toggle-play').replaceChildren(icon(playing ? 'pause' : 'play'));
   $('toggle-play').setAttribute('aria-label', playing ? 'Пауза' : 'Воспроизвести');
-  for (const row of document.querySelectorAll('#track-list .track-row, #playlist-tracks .track-row, #action-content .track-row')) {
+  for (const row of document.querySelectorAll('#track-list .track-row, #playlist-tracks .track-row, #action-content .track-row, #discover-results .track-row')) {
     const current = row.dataset.trackId === state.current?.id;
     row.classList.toggle('current', current);
     const button = row.querySelector('.track-action');
@@ -274,6 +280,7 @@ function renderPlaybackState() {
       if (!track) continue;
       button.setAttribute('aria-pressed', String(Boolean(current && playing)));
       button.setAttribute('aria-label', `${current && playing ? 'Играет' : 'Играть'}: ${track.title} — ${track.performer || track.artist}`);
+      const label = row.querySelector('.discovery-play-label'); if (label) label.textContent = current && playing ? 'Играет' : 'Играть';
     }
   }
   updateTrackDetails();
@@ -284,9 +291,11 @@ function renderProgress() {
   const audio = state.audio;
   if (!audio) return;
   const duration = Number.isFinite(audio.duration) ? audio.duration : state.current?.duration_seconds || 0;
-  const position = state.seeking && state.seekTarget !== null ? state.seekTarget : audio.currentTime;
+  const position = Math.max(0, Number(state.seeking && state.seekTarget !== null ? state.seekTarget : audio.currentTime) || 0);
   $('elapsed').textContent = clock(position);
-  $('duration').textContent = clock(duration);
+  $('duration').textContent = duration > 0 ? clock(duration) : '—:—';
+  $('mini-time').textContent = `${clock(position)} / ${duration > 0 ? clock(duration) : '—:—'}`;
+  $('mini-progress-fill').style.width = `${duration > 0 ? Math.min(100, Math.max(0, position / duration * 100)) : 0}%`;
   $('seek').disabled = !(duration > 0);
   $('seek').max = String(duration || 100);
   if (!state.seeking) $('seek').value = String(audio.currentTime || 0);
@@ -318,7 +327,7 @@ function retireAudio() {
   state.audio.remove();
 }
 
-function playTrack(track, fromQueue = false) {
+function playTrack(track, fromQueue = false, onBlocked = null) {
   if (!state.csrf || track.supported === false) return;
   retireAudio();
   const generation = ++state.generation;
@@ -358,6 +367,7 @@ function playTrack(track, fromQueue = false) {
   };
   state.detachAudio = () => listeners.forEach(([event, listener]) => audio.removeEventListener(event, listener));
   listen('playing', () => {
+    for (const job of state.addJobs.values()) if (job.trackId === track.id) job.blocked = false;
     reporter.playing(audio.currentTime);
     setPlayerStatus('Играет');
     renderPlaybackState();
@@ -368,7 +378,7 @@ function playTrack(track, fromQueue = false) {
     reporter.sample(audio.currentTime, audio.playbackRate);
     reporter.transition('pause', audio.currentTime);
     setPlayerStatus(audio.ended ? 'Конец песни' : 'Пауза');
-    renderPlaybackState();
+    renderPlaybackState(); renderProgress();
   });
   for (const event of ['waiting', 'stalled']) listen(event, () => {
     if (event === 'stalled' && audio.readyState >= 3) return;
@@ -390,7 +400,7 @@ function playTrack(track, fromQueue = false) {
   listen('ended', () => {
     reporter.sample(audio.currentTime, audio.playbackRate);
     reporter.transition('ended', audio.currentTime);
-    setPlayerStatus('Конец песни');
+    setPlayerStatus('Конец песни'); renderProgress();
     stepTrack(1, true);
   });
   listen('error', () => {
@@ -415,11 +425,13 @@ function playTrack(track, fromQueue = false) {
     if (generation !== state.generation || error.name === 'AbortError') return;
     setPlayerStatus('Нажми воспроизведение');
     renderPlaybackState();
-    if (error.name !== 'NotAllowedError') notice('Не удалось начать воспроизведение. Попробуй ещё раз.');
+    if (error.name === 'NotAllowedError') onBlocked?.();
+    else notice('Не удалось начать воспроизведение. Попробуй ещё раз.');
   });
 }
 
 function togglePlay() {
+  noteMusicSelection();
   if (!state.audio || !state.current) return;
   if (state.audio.paused || state.audio.ended) {
     if (state.reporter?.disabled || state.audio.error) { playTrack(state.current, state.currentFromQueue); return; }
@@ -435,7 +447,7 @@ function openFullPlayer(track, context = state.filtered) {
   updateTrackDetails();
   openSheet($('track-details'));
   telegram?.BackButton?.show();
-  $('full-player-body').scrollTop = 0;
+  $('full-player-body').scrollTop = 0; $('detail-title').scrollTop = 0; $('detail-artist').scrollTop = 0;
   $('track-details').focus({ preventScroll: true });
 }
 
@@ -443,13 +455,16 @@ function updateTrackDetails() {
   const track = state.preview;
   if (!track) return;
   const preview = previewPlayback(track, state.current, state.audio);
-  $('detail-title').textContent = track.title;
-  $('detail-artist').textContent = track.performer || track.artist;
+  const changed = $('detail-title').dataset.trackId !== track.id;
+  $('detail-title').dataset.trackId = track.id;
+  if ($('detail-title').textContent !== track.title) $('detail-title').textContent = track.title;
+  if ($('detail-artist').textContent !== (track.performer || track.artist)) $('detail-artist').textContent = track.performer || track.artist;
+  if (changed) { $('detail-title').scrollTop = 0; $('detail-artist').scrollTop = 0; }
   decorateTrackArt($('full-player-art'), track, true);
   $('track-details').style.setProperty('--player-hue', $('full-player-art').style.getPropertyValue('--art-hue'));
   $('detail-duration').textContent = preview.duration ? `Длительность · ${clock(preview.duration)}` : '';
   $('full-player-heading').textContent = preview.isCurrent ? 'СЕЙЧАС ИГРАЕТ' : 'ПРОСМОТР ПЕСНИ';
-  $('full-play').replaceChildren(icon(preview.playing ? 'pause' : 'play'), textElement('span', '', preview.playing ? 'Пауза' : 'Играть'));
+  $('full-play').replaceChildren(icon(preview.playing ? 'pause' : 'play'));
   $('full-play').disabled = track.supported === false;
   $('full-play').setAttribute('aria-label', `${preview.playing ? 'Пауза' : 'Играть'}: ${track.title}`);
   $('full-previous').disabled = !preview.isCurrent;
@@ -472,10 +487,12 @@ function renderFullProgress() {
   $('full-seek').max = String(preview.duration || 100);
   if (!state.seeking || !preview.isCurrent) $('full-seek').value = String(preview.position);
   $('full-seek').setAttribute('aria-valuetext', `${clock(preview.position)} из ${clock(preview.duration)}`);
-  $('full-status').textContent = preview.isCurrent ? $('player-status').textContent : state.preview.supported === false ? state.preview.reason || 'Аудио недоступно' : 'Нажми «Играть», чтобы начать';
+  const status = preview.isCurrent ? $('player-status').textContent : state.preview.supported === false ? state.preview.reason || 'Аудио недоступно' : 'Нажми ▶, чтобы начать';
+  $('full-status').textContent = ['Играет', 'Пауза'].includes(status) ? '' : status;
 }
 
 function stepTrack(direction, automatic = false) {
+  if (!automatic) noteMusicSelection();
   const preferences = validatePreferences(state.preferences, state.tracks);
   const next = nextPlayback(preferences, state.current?.id, { direction, automatic });
   state.preferences = next.preferences;
@@ -539,9 +556,17 @@ async function loadStats(flush = true) {
 }
 
 function switchTab(tab, { remember = true } = {}) {
+  let returning = null;
   if (remember && tab !== state.tab) {
-    navigationHistory.push({ tab: state.tab, artist: state.selectedArtist, playlist: state.selectedPlaylist, artistListScrollY: state.artistListScrollY || 0, playlistListScrollY: state.playlistListScrollY || 0, x: window.scrollX, y: window.scrollY });
-    if (navigationHistory.length > 20) navigationHistory.shift();
+    const visited = navigationHistory.findIndex(entry => entry.tab === tab);
+    if (visited >= 0) {
+      returning = navigationHistory[visited]; navigationHistory.splice(visited);
+      state.selectedArtist = returning.artist; state.selectedPlaylist = returning.playlist;
+      state.artistListScrollY = returning.artistListScrollY || 0; state.playlistListScrollY = returning.playlistListScrollY || 0;
+    } else {
+      navigationHistory.push({ tab: state.tab, artist: state.selectedArtist, playlist: state.selectedPlaylist, artistListScrollY: state.artistListScrollY || 0, playlistListScrollY: state.playlistListScrollY || 0, x: window.scrollX, y: window.scrollY });
+      if (navigationHistory.length > 20) navigationHistory.shift();
+    }
   }
   compactSearchRestore = null;
   state.tab = tab;
@@ -557,6 +582,7 @@ function switchTab(tab, { remember = true } = {}) {
   if (tab === 'playlists') renderPlaylists();
   if (tab === 'library' || tab === 'artists') renderLibrary();
   syncBackButton();
+  if (returning) requestAnimationFrame(() => window.scrollTo({ left: returning.x, top: returning.y, behavior: 'instant' }));
 }
 
 function updateTelegramInsets() {
@@ -622,6 +648,7 @@ function updateKeyboardLayout() {
 }
 
 async function initialize() {
+  const authentication = ++state.sessionGeneration;
   if (!telegram?.initData) {
     const insideTelegram = telegram?.platform && telegram.platform !== 'unknown';
     authFailed(
@@ -638,11 +665,19 @@ async function initialize() {
   $('gate-message').textContent = 'Подключаемся к Telegram…';
   try {
     const auth = await request('/api/auth', { initData: telegram.initData });
+    if (authentication !== state.sessionGeneration) return;
+    for (const [id, job] of state.addJobs) if (job.generation !== authentication) state.addJobs.delete(id);
     state.csrf = auth.csrf;
+    if (state.userId !== null && state.userId !== String(auth.user.id)) {
+      state.addJobs.clear(); noteMusicSelection(); state.searchResults = []; state.searchQuery = ''; state.searchRequest++; $('discover-query').value = '';
+      state.detachAudio?.(); state.audio?.pause(); state.audio?.remove(); state.audio = null; state.reporter = null; state.current = null; state.preview = null; state.previewFollowsCurrent = false;
+    }
     state.userId = String(auth.user.id);
-    await refreshLibrary();
+    state.searchRecents = readSearchRecents(searchStorage(), state.userId); renderSearchRecents(); renderDiscover();
+    if (!await refreshLibrary() || authentication !== state.sessionGeneration) return;
     restorePreferences();
     const [favorites, playlists] = await Promise.all([request('/api/favorites'), request('/api/playlists')]);
+    if (authentication !== state.sessionGeneration || state.userId !== String(auth.user.id)) return;
     state.favorites = new Set(favorites.track_ids);
     state.playlists = playlists.playlists;
     $('sort-order').value = state.preferences.sort;
@@ -651,6 +686,7 @@ async function initialize() {
     $('app').hidden = false;
     renderLibrary();
   } catch (error) {
+    if (authentication !== state.sessionGeneration) return;
     authFailed(error.status === 401 ? 'Не удалось подтвердить сессию. Открой плеер заново кнопкой в боте.' : error.message);
   }
 }
@@ -693,7 +729,10 @@ function renderPreferences() {
 }
 
 async function refreshLibrary() {
+  const owner = state.userId, generation = state.sessionGeneration, csrf = state.csrf;
   const library = await request('/api/library');
+  if (!csrf || csrf !== state.csrf || owner !== state.userId || generation !== state.sessionGeneration) return false;
+  if (String(library.user?.id) !== owner) { authFailed('Сессия изменилась. Открой плеер через бота заново.'); return false; }
   state.tracks = libraryTracks(library.tracks || []);
   state.artistTopics = ownedArtistTopics(state.tracks, library.artist_topics);
   if (state.tracks.some(track => typeof track.favorite === 'boolean')) state.favorites = new Set(state.tracks.filter(track => track.favorite).map(track => track.id));
@@ -707,6 +746,7 @@ async function refreshLibrary() {
   refreshQueueView();
   renderLibrary();
   renderPlaylists();
+  return true;
 }
 
 function actionButton(label, operation, className = 'menu-action') {
@@ -759,6 +799,7 @@ function openTrackActions(track, playlistId = null, queue = state.filtered) {
     renderLibrary(); renderPlaylists(); updateTrackDetails(); openTrackActions(track, playlistId, queue);
   }));
   if (track.supported !== false) content.append(actionButton('＋ Добавить в очередь', () => {
+    noteMusicSelection();
     setManualQueue([...state.preferences.queue, track.id]);
     openQueue();
   }));
@@ -836,6 +877,7 @@ function renderPlaylists() {
   }
   $('playlist-list').replaceChildren(fragment);
   const playlist = state.playlists.find(item => item.id === state.selectedPlaylist);
+  if (!playlist) state.selectedPlaylist = null;
   $('playlist-content').hidden = !playlist;
   $('playlist-list').hidden = Boolean(playlist);
   syncBackButton();
@@ -897,11 +939,12 @@ function renderQueue() {
     const track = state.tracks.find(track => track.id === item.id);
     const entry = textElement('div', 'queue-entry queue-song', '');
     const play = item.index !== null ? queueAction('', item.index, track, 'play', () => {
+      noteMusicSelection();
       const selected = consumeQueuedRequest(state.preferences, state.current?.id, item.index);
       state.preferences = selected.preferences; savePreferences(); playTrack(track, selected.fromQueue);
     }, 'queue-song-play') : actionButton('', () => {
       if (state.actionView !== 'queue' || !$('action-dialog').open || $('action-dialog').classList.contains('sheet-closing') || revision !== state.queueRevision) return;
-      playTrack(track);
+      noteMusicSelection(); playTrack(track);
     }, 'queue-song-play');
     const revision = state.queueRevision;
     if (item.index === null) { play.dataset.queueId = track.id; play.dataset.queueAction = 'context-play'; }
@@ -936,62 +979,162 @@ function renderQueue() {
 
 }
 
+function searchStorage() { try { return window.localStorage; } catch { return null; } }
+
+function renderSearchRecents() {
+  const fragment = document.createDocumentFragment();
+  for (const query of state.searchRecents) {
+    const button = textElement('button', 'chip recent-search', query);
+    button.type = 'button';
+    button.addEventListener('click', () => { $('discover-query').value = query; updateDiscoverInput(); searchMusic({ preventDefault() {} }); });
+    fragment.append(button);
+  }
+  $('discover-recents').replaceChildren(fragment);
+  $('discover-recents').hidden = !state.searchRecents.length;
+}
+
 function renderDiscover() {
   const content = document.createDocumentFragment();
-  for (const result of state.searchResults || []) {
-    const row = document.createElement('article'); row.className = 'discovery-row';
-    const copy = document.createElement('div'); copy.className = 'track-copy';
-    copy.append(textElement('span', 'track-title', result.title), textElement('span', 'track-performer', result.artist));
-    if (result.duration_seconds) copy.append(textElement('span', 'secondary', clock(result.duration_seconds)));
-    const inLibrary = state.tracks.some(track => track.id === result.id);
-    const pending = state.addJobs.has(result.url);
-    const button = textElement('button', 'chip', inLibrary ? '✓ В библиотеке' : pending ? 'Добавляем…' : '＋ Добавить');
-    button.disabled = inLibrary || pending;
-    button.setAttribute('aria-label', `${button.textContent}: ${result.title}`);
-    button.addEventListener('click', () => addMusic(result));
-    row.append(copy, button); content.append(row);
+  const query = state.searchQuery;
+  const linkId = discoveryIdentity(query);
+  const owned = linkId ? state.tracks.filter(track => track.id === linkId) : localSearchTracks(state.tracks, query);
+  const ownedIds = new Set(owned.map(track => track.id));
+  const results = [...state.searchResults];
+  if (linkId && !results.some(result => result.id === linkId)) results.push({ id: linkId, url: `https://www.youtube.com/watch?v=${linkId}`, title: 'Песня по ссылке YouTube', artist: '' });
+  for (const result of results) {
+    const job = state.addJobs.get(result.id);
+    const track = state.tracks.find(track => track.id === (job?.trackId || result.id));
+    if (track && !ownedIds.has(track.id)) { owned.push(track); ownedIds.add(track.id); }
   }
+  if (owned.length) {
+    content.append(textElement('h2', 'search-section-title', 'В твоей библиотеке'));
+    for (const track of owned) {
+      const row = trackRow(track, owned);
+      const copy = row.querySelector('.track-copy');
+      const blocked = [...state.addJobs.values()].some(job => job.trackId === track.id && job.blocked);
+      copy.append(textElement('span', 'discovery-play-label', track.supported === false ? 'Недоступно' : blocked ? 'Готово · нажми «Играть»' : 'Играть'));
+      content.append(row);
+    }
+  }
+  const seen = new Set();
+  const active = [...state.addJobs.values()].find(job => job.active);
+  const appendResult = result => {
+    if (!result.id || seen.has(result.id)) return;
+    seen.add(result.id);
+    const job = state.addJobs.get(result.id);
+    if (state.tracks.some(track => track.id === (job?.trackId || result.id))) return;
+    const row = document.createElement('article'); row.className = 'discovery-row'; row.dataset.importId = result.id;
+    const select = textElement('button', 'discovery-select', ''); select.type = 'button';
+    const art = textElement('span', 'track-art', ''); art.setAttribute('aria-hidden', 'true'); decorateTrackArt(art, result);
+    const copy = textElement('span', 'track-copy', '');
+    copy.append(textElement('span', 'track-title', result.title), textElement('span', 'track-performer', result.artist || 'YouTube'));
+    if (result.duration_seconds > 0) copy.append(textElement('span', 'secondary discovery-duration', clock(result.duration_seconds)));
+    const label = job?.active ? job.message : job?.error ? `Повторить · ${job.error}` : active ? 'Дождись добавления текущей песни' : 'Добавить и включить';
+    copy.append(textElement('span', `discovery-play-label${job?.error ? ' import-error' : ''}`, label));
+    select.append(art, copy); select.disabled = Boolean(job?.active || (active && active.id !== result.id));
+    select.setAttribute('aria-label', `${label}: ${result.title} — ${result.artist || 'YouTube'}`);
+    select.addEventListener('click', () => {
+      const selection = window.getSelection?.();
+      if (selection?.toString() && select.contains(selection.anchorNode)) return;
+      addMusic(result);
+    });
+    row.append(select); content.append(row);
+  };
+  const pending = [...state.addJobs.values()].filter(job => job.active && !results.some(result => result.id === job.id));
+  if (pending.length) { content.append(textElement('h2', 'search-section-title', 'Добавление')); pending.forEach(job => appendResult(job.result)); }
+  const remote = results.filter(result => !state.tracks.some(track => track.id === (state.addJobs.get(result.id)?.trackId || result.id)));
+  if (remote.length) { content.append(textElement('h2', 'search-section-title', linkId ? 'По ссылке' : 'В YouTube')); remote.forEach(appendResult); }
   $('discover-results').replaceChildren(content);
+}
+
+function updateDiscoverInput() {
+  state.searchRequest++;
+  state.searchQuery = $('discover-query').value.trim(); state.searchResults = [];
+  try { $('discover-submit').textContent = discoveryTarget(state.searchQuery).kind === 'link' ? 'Добавить песню' : 'Найти'; }
+  catch { $('discover-submit').textContent = 'Найти'; }
+  $('discover-status').textContent = state.searchQuery ? 'Сначала покажем песни из твоей библиотеки.' : 'Введи название, исполнителя или ссылку YouTube.';
+  renderDiscover();
 }
 
 async function searchMusic(event) {
   event.preventDefault();
-  const query = $('discover-query').value.trim(); if (query.length < 2) return;
+  const query = $('discover-query').value.trim();
   const requestId = ++state.searchRequest;
+  state.searchQuery = query; state.searchResults = []; renderDiscover();
   try {
+    if (query.length < 2) throw new Error('Напиши хотя бы 2 символа.');
     const target = discoveryTarget(query);
+    if (target.kind === 'search' && query.length > 150) throw new Error('Для поиска — до 150 символов. Ссылка YouTube может быть длиннее.');
+    if (query.length > 300) throw new Error('Сократи ссылку до 300 символов.');
+    state.searchRecents = rememberSearch(searchStorage(), state.userId, query, state.searchRecents); renderSearchRecents();
     if (target.kind === 'link') {
-      state.searchResults = []; renderDiscover();
-      $('discover-status').textContent = 'Добавляем песню по этой ссылке YouTube…';
-      await addMusic({ url: target.url, title: 'Песня по ссылке YouTube' });
+      const id = discoveryIdentity(target.url);
+      if (!id) throw new Error('Нужна ссылка на отдельную песню YouTube.');
+      $('discover-status').textContent = 'Песня и состояние добавления появятся ниже.';
+      await addMusic({ id, url: `https://www.youtube.com/watch?v=${id}`, title: 'Песня по ссылке YouTube', artist: '' });
       return;
     }
-    $('discover-status').textContent = 'Ищем музыку…';
-    const data = await request(`/api/search?q=${encodeURIComponent(query)}`);
+    $('discover-status').textContent = 'Ищем в YouTube…';
+    if (state.searchFlight) { try { await state.searchFlight; } catch {} }
     if (requestId !== state.searchRequest) return;
-    state.searchResults = data.results || []; renderDiscover();
-    $('discover-status').textContent = state.searchResults.length ? 'Выбери песню и нажми «Добавить».' : 'Ничего не нашлось. Попробуй другое название или ссылку YouTube.';
+    const flight = request(`/api/search?q=${encodeURIComponent(query)}`); state.searchFlight = flight;
+    let data;
+    try { data = await flight; } finally { if (state.searchFlight === flight) state.searchFlight = null; }
+    if (requestId !== state.searchRequest) return;
+    if ((data.results || []).some(result => result.in_library && !state.tracks.some(track => track.id === result.id))) await refreshLibrary();
+    if (requestId !== state.searchRequest) return;
+    state.searchResults = [...new Map((data.results || []).map(result => [result.id, result])).values()]; renderDiscover();
+    const count = state.searchResults.length + localSearchTracks(state.tracks, query).length;
+    $('discover-status').textContent = count ? 'Нажми на песню, чтобы включить или добавить её.' : 'Ничего не нашлось. Попробуй другое название.';
   } catch (error) { if (requestId === state.searchRequest) $('discover-status').textContent = error.message; }
 }
 
 async function addMusic(result) {
-  if (state.addJobs.has(result.url)) return;
-  state.addJobs.set(result.url, true); renderDiscover();
-  $('discover-status').textContent = `${result.title}: отправляем на добавление…`;
+  const id = discoveryIdentity(result.url) || result.id;
+  if (!/^[A-Za-z0-9_-]{11}$/.test(id || '')) return;
+  const intent = noteMusicSelection();
+  const owner = state.userId, generation = state.sessionGeneration;
+  const previous = state.addJobs.get(id);
+  const saved = state.tracks.find(track => track.id === (previous?.trackId || id));
+  if (saved) {
+    if (saved.supported === false) { renderDiscover(); return; }
+    setContext([saved.id], false, saved.id);
+    if (state.current?.id === saved.id) { if (state.audio?.paused) togglePlay(); } else playTrack(saved);
+    return;
+  }
+  if (previous?.active && previous.owner === owner && previous.generation === generation) { previous.intent = intent; renderDiscover(); return; }
+  if ([...state.addJobs.values()].some(job => job.active && job.owner === owner && job.generation === generation)) {
+    state.addJobs.set(id, { id, result: { ...result, id }, active: false, error: 'Сейчас добавляется другая песня. Дождись завершения и нажми ещё раз.', owner, generation, intent });
+    renderDiscover(); return;
+  }
+  const entry = { id, result: { ...result, id }, active: true, message: 'Отправляем на добавление…', intent, owner, generation };
+  const currentEntry = () => state.userId === owner && state.sessionGeneration === generation && state.addJobs.get(id) === entry;
+  state.addJobs.set(id, entry); renderDiscover();
   try {
-    let { job } = await request('/api/library/add', { url: result.url });
+    let { job } = await request('/api/library/add', { url: `https://www.youtube.com/watch?v=${id}` });
+    if (!currentEntry()) return;
     const deadline = Date.now() + 15 * 60 * 1000;
     while (job.status !== 'done' && job.status !== 'error') {
-      $('discover-status').textContent = `${result.title}: ${job.message || 'Добавляем в библиотеку…'}`;
-      if (Date.now() > deadline) throw new Error('Добавление продолжается на сервере. Обнови библиотеку чуть позже.');
+      const message = job.stage === 'downloading' ? 'Получаем MP3…' : job.stage === 'uploading' ? 'Сохраняем в библиотеку…' : job.message || 'В очереди на добавление…';
+      if (entry.message !== message) { entry.message = message; renderDiscover(); }
+      if (Date.now() > deadline) throw new Error('Добавление продолжается. Нажми ещё раз, чтобы проверить.');
       await new Promise(resolve => setTimeout(resolve, 1500));
+      if (!currentEntry()) return;
       ({ job } = await request(`/api/jobs/${encodeURIComponent(job.id)}`));
+      if (!currentEntry()) return;
     }
-    if (job.status === 'error') throw new Error(job.message || 'Не удалось добавить песню. Попробуй ещё раз.');
-    await refreshLibrary();
-    $('discover-status').textContent = `Добавлено: ${result.title}. Песня уже в библиотеке.`;
-  } catch (error) { $('discover-status').textContent = error.message; }
-  finally { state.addJobs.delete(result.url); renderDiscover(); }
+    if (job.status === 'error') throw new Error(job.message || 'Не удалось добавить. Попробуй ещё раз.');
+    entry.trackId = job.track_id;
+    if (!await refreshLibrary() || !currentEntry()) return;
+    const track = state.tracks.find(track => track.id === job.track_id);
+    if (!track) throw new Error('Песня сохранена. Обнови библиотеку, чтобы включить её.');
+    entry.active = false; entry.message = 'Добавлено'; renderDiscover();
+    if (state.musicIntent === entry.intent) {
+      setContext([track.id], false, track.id);
+      playTrack(track, false, () => { if (currentEntry()) { entry.blocked = true; renderDiscover(); } });
+    }
+  } catch (error) { if (currentEntry()) entry.error = error.message; }
+  finally { entry.active = false; if (currentEntry()) renderDiscover(); }
 }
 
 $('retry-auth').addEventListener('click', initialize);
@@ -1051,6 +1194,7 @@ $('sort-order').addEventListener('change', () => { state.preferences.sort = $('s
 $('create-playlist').addEventListener('click', () => playlistNameForm());
 $('playlist-rename').addEventListener('click', () => playlistNameForm(state.playlists.find(item => item.id === state.selectedPlaylist)));
 $('playlist-play').addEventListener('click', () => {
+  noteMusicSelection();
   const playlist = state.playlists.find(item => item.id === state.selectedPlaylist); if (!playlist) return;
   setContext(playlist.track_ids, true); const first = state.tracks.find(track => track.id === state.preferences.context[0]); if (first) playTrack(first);
 });
@@ -1076,15 +1220,12 @@ $('collection-play').addEventListener('click', playCollection);
 $('repeat').addEventListener('click', () => { const modes = ['off', 'all', 'one']; state.preferences.repeat = modes[(modes.indexOf(state.preferences.repeat) + 1) % 3]; savePreferences(); renderPreferences(); });
 $('show-queue').addEventListener('click', openQueue);
 $('library-queue').addEventListener('click', openQueue);
-$('library-refresh').addEventListener('click', async () => { const button = $('library-refresh'); button.disabled = true; try { await refreshLibrary(); notice('Библиотека обновлена'); } catch (error) { notice(error.message); } finally { button.disabled = false; } });
+$('library-refresh').addEventListener('click', async () => { const button = $('library-refresh'); button.disabled = true; try { if (await refreshLibrary()) notice('Библиотека обновлена'); } catch (error) { notice(error.message); } finally { button.disabled = false; } });
 $('current-actions').addEventListener('click', () => { if (state.preview) openTrackActions(state.preview, null, state.previewContext.map(id => state.tracks.find(track => track.id === id)).filter(Boolean)); });
 $('close-action').addEventListener('click', () => closeSheet($('action-dialog')));
 $('action-dialog').addEventListener('close', () => { if (!$('action-dialog').open) { state.actionView = null; state.queueRevision++; } });
 $('discover-form').addEventListener('submit', searchMusic);
-$('discover-query').addEventListener('input', () => {
-  try { $('discover-submit').textContent = discoveryTarget($('discover-query').value).kind === 'link' ? 'Добавить по ссылке' : 'Найти'; }
-  catch { $('discover-submit').textContent = 'Проверить ссылку'; }
-});
+$('discover-query').addEventListener('input', updateDiscoverInput);
 $('close-notice').addEventListener('click', () => { $('notice').hidden = true; });
 let searchFrame;
 $('search').addEventListener('input', () => { cancelAnimationFrame(searchFrame); searchFrame = requestAnimationFrame(renderLibrary); });
@@ -1113,6 +1254,7 @@ $('show-track-details').addEventListener('click', () => {
 });
 $('close-track-details').addEventListener('click', () => closeSheet($('track-details')));
 $('full-play').addEventListener('click', () => {
+  noteMusicSelection();
   if (!state.preview || state.preview.supported === false) return;
   state.previewFollowsCurrent = true;
   if (state.preview.id === state.current?.id) togglePlay();
@@ -1146,7 +1288,7 @@ for (const id of ['seek', 'full-seek']) {
   const canUse = () => state.audio && (id === 'seek' || state.preview?.id === state.current?.id);
   slider.addEventListener('input', () => {
     if (!canUse()) return;
-    if (!state.seeking) state.reporter?.transition('seek', state.audio.currentTime);
+    if (!state.seeking) { noteMusicSelection(); state.reporter?.transition('seek', state.audio.currentTime); }
     state.seeking = true; state.seekTarget = Number(slider.value);
     $(id === 'seek' ? 'elapsed' : 'full-elapsed').textContent = clock(slider.value);
   });
