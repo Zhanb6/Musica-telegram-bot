@@ -119,3 +119,50 @@ test('stale queue actions cannot address shifted indices, including duplicate so
   assert.equal(queueRequestIsCurrent(preferences, request, 11), false);
   assert.equal(queueRequestIsCurrent(consumed, { revision: 11, index: 0, id: 'b' }, 11), true);
 });
+
+test('upcoming list is a nonmutating projection of explicit requests then automatic playback', async () => {
+  const { upcomingPlayback } = await import('../player/static/preferences.mjs');
+  const initial = validatePreferences({ context: ['a', 'b', 'c'], contextTrack: 'a', queue: ['c', 'b', 'b'] }, tracks);
+  const snapshot = structuredClone(initial);
+  assert.deepEqual(upcomingPlayback(initial, 'a'), [
+    { id: 'c', index: 0, repeat: false }, { id: 'b', index: 1, repeat: false }, { id: 'b', index: 2, repeat: false },
+    { id: 'c', index: null, repeat: false },
+  ]);
+  assert.deepEqual(initial, snapshot);
+});
+
+test('upcoming list shows actual remaining context instead of a false empty manual queue', async () => {
+  const { upcomingPlayback } = await import('../player/static/preferences.mjs');
+  const preferences = validatePreferences({ context: ['a', 'b', 'c'], contextTrack: 'a' }, tracks);
+  assert.deepEqual(upcomingPlayback(preferences, 'a').map(item => item.id), ['b', 'c']);
+  assert.deepEqual(upcomingPlayback({ ...preferences, contextTrack: 'c' }, 'c'), []);
+  assert.deepEqual(upcomingPlayback({ ...preferences, contextTrack: null }, null).map(item => item.id), ['a', 'b', 'c']);
+  assert.deepEqual(upcomingPlayback(validatePreferences({}, tracks), null), []);
+});
+
+test('upcoming repeat one waits for requests, repeat all wraps once and shuffled order stays intact', async () => {
+  const { upcomingPlayback } = await import('../player/static/preferences.mjs');
+  const one = validatePreferences({ context: ['a', 'b', 'c'], contextTrack: 'a', queue: ['c', 'b'], repeat: 'one' }, tracks);
+  assert.deepEqual(upcomingPlayback(one, 'a'), [
+    { id: 'c', index: 0, repeat: false }, { id: 'b', index: 1, repeat: false }, { id: 'b', index: null, repeat: true },
+  ]);
+  assert.deepEqual(upcomingPlayback({ ...one, queue: [] }, 'a'), [{ id: 'a', index: null, repeat: true }]);
+  assert.deepEqual(upcomingPlayback({ ...one, queue: [] }, null), []);
+  const all = validatePreferences({ context: ['a', 'c', 'b'], contextTrack: 'c', shuffle: true, repeat: 'all' }, tracks);
+  assert.deepEqual(upcomingPlayback(all, 'c').map(item => item.id), ['b', 'a', 'c']);
+});
+
+test('upcoming transition sequence agrees with actual nextPlayback across cursor and repetition combinations', async () => {
+  const { upcomingPlayback } = await import('../player/static/preferences.mjs');
+  for (const repeat of ['off', 'one', 'all']) for (const contextTrack of [null, 'a', 'c']) for (const queue of [[], ['a'], ['c', 'b', 'c']]) {
+    let preferences = validatePreferences({ context: ['a', 'b', 'c'], contextTrack, queue, repeat }, tracks);
+    let current = 'a';
+    const projected = upcomingPlayback(preferences, current);
+    for (const item of projected) {
+      const next = nextPlayback(preferences, current, { automatic: true });
+      assert.equal(item.id, next.id);
+      preferences = { ...next.preferences, contextTrack: next.fromQueue ? next.preferences.contextTrack : next.id };
+      current = next.id;
+    }
+  }
+});

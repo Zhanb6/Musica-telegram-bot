@@ -191,3 +191,29 @@ body.keyboard-open #bottom-nav {display:none;}
 @media(prefers-reduced-motion:reduce) {.sheet-dragging {will-change:auto;}}
 .tabs {padding-left:max(env(safe-area-inset-left,0px),var(--player-safe-left,0px));padding-right:max(env(safe-area-inset-right,0px),var(--player-safe-right,0px));}
 .now-playing {padding-left:max(12px,var(--player-safe-left,0px));padding-right:max(12px,var(--player-safe-right,0px));}
+
+.queue-now {display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;align-items:center;margin:0 0 24px;}
+.queue-now .track-art,.queue-song .track-art {display:grid;width:44px;height:44px;border-radius:4px;}
+.queue-song-copy {display:flex;flex-direction:column;gap:3px;min-width:0;text-align:left;}
+.queue-song-title {font-size:15px;line-height:1.4;font-weight:600;overflow-wrap:anywhere;}
+.queue-song-artist {font-size:12px;line-height:1.45;color:var(--muted);overflow-wrap:anywhere;}
+.queue-now .queue-song-title {color:var(--accent);}
+.queue-next-label {margin-top:12px;}
+.queue-repeat {font-size:12px;color:var(--muted);margin:0 0 8px;}
+.queue-song {padding:0;border-bottom:1px solid #ffffff0a;}
+.queue-song-play {display:grid;grid-template-columns:44px minmax(0,1fr);gap:12px;align-items:center;min-height:64px;width:100%;padding:10px 0;border:0;border-radius:4px;background:none;color:var(--text);font:inherit;text-align:left;}
+.queue-added {display:block;font-size:10px;line-height:1.4;color:var(--muted);margin:0 0 6px 56px;}
+.queue-song .queue-actions {gap:5px;padding-bottom:10px;}
+.queue-song .queue-actions .chip {padding:8px 11px;}
+.page-back {margin:0 0 12px;min-height:44px;}
+.action-song {display:grid;grid-template-columns:56px minmax(0,1fr);gap:14px;align-items:center;padding:0 0 18px;margin-bottom:8px;border-bottom:1px solid var(--border);}
+.action-song .track-art {width:56px;height:56px;border-radius:5px;}
+.action-song-copy {display:flex;flex-direction:column;gap:5px;min-width:0;}
+.action-song-copy strong {font-size:17px;line-height:1.4;overflow-wrap:anywhere;}
+.action-song-copy .secondary {font-size:13px;line-height:1.45;overflow-wrap:anywhere;}
+.track-details[open] {animation:none;}
+.track-details::backdrop {animation:sheet-backdrop-in 200ms ease both;}
+.track-details.sheet-closing::backdrop {animation:sheet-backdrop-out 180ms ease both;}
+@keyframes sheet-backdrop-in {from {opacity:0;}to {opacity:1;}}
+@keyframes sheet-backdrop-out {from {opacity:1;}to {opacity:0;}}
+@media(prefers-reduced-motion:reduce) {.track-details::backdrop,.track-details.sheet-closing::backdrop {animation:none;}}

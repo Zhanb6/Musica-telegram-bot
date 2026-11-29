@@ -111,7 +111,7 @@ for (const fromPlaylist of [false, true]) for (const otherPlaying of [false, tru
     const state = { tracks: [preview, next], filtered: [preview], current, audio, favorites: new Set(), preferences: { queue: ['pending'], context: ['current'] } };
     const elements = new Map();
     const element = id => {
-      if (!elements.has(id)) elements.set(id, { open: false, listeners: {}, close() { this.open = false; }, showModal() { this.open = true; }, focus() {}, addEventListener(type, fn) { this.listeners[type] = fn; } });
+      if (!elements.has(id)) elements.set(id, { open: false, listeners: {}, append() {}, replaceChildren() {}, close() { this.open = false; }, showModal() { this.open = true; }, focus() {}, addEventListener(type, fn) { this.listeners[type] = fn; } });
       return elements.get(id);
     };
     let operations = [];
@@ -119,7 +119,8 @@ for (const fromPlaylist of [false, true]) for (const otherPlaying of [false, tru
     const context = vm.createContext({
       state, preview, initial, $: element, telegram: null,
       openActions: () => { operations = []; return { append() {} }; },
-      textElement() {}, updateTrackDetails() {},
+      textElement: () => ({ append() {}, setAttribute() {} }), updateTrackDetails() {}, decorateTrackArt() {},
+      openSheet: dialog => dialog.showModal(), closeSheet: dialog => dialog.close(),
       actionButton: (label, fn) => { operations.push({ label, fn }); return {}; },
       setContext: ids => { state.preferences.context = Array.from(ids); },
       playTrack: track => played.push(track.id),

@@ -44,6 +44,7 @@
     </section>
 
     <div id="app" hidden>
+      <button id="page-back" class="text-button page-back" hidden>← Назад</button>
       <nav id="bottom-nav" class="tabs" aria-label="Разделы плеера">
         <button class="tab" data-tab="library" aria-label="Библиотека песен"><svg class="icon"><use href="#i-note"/></svg>Песни</button>
         <button class="tab active" data-tab="artists" aria-current="page"><svg class="icon"><use href="#i-artists"/></svg>Артисты</button>
@@ -77,7 +78,7 @@
       <section id="playlists-view" class="view" hidden>
         <div class="section-heading"><div><p class="eyebrow">МУЗЫКА ПО НАСТРОЕНИЮ</p><h1>Плейлисты</h1></div><button id="create-playlist" class="chip">+ Создать</button></div>
         <p class="section-description">Собери любимые песни. Добавляй их через меню ··· рядом с треком.</p>
-        <div id="playlist-list" class="playlist-list"></div><div id="playlist-content" hidden><div class="list-toolbar"><h2 id="playlist-title"></h2><button id="playlist-play" class="chip">▶ Играть</button></div><div class="playlist-actions"><button id="playlist-rename" class="text-button">Переименовать</button><button id="playlist-delete" class="text-button">Удалить плейлист</button></div><div id="playlist-tracks" class="track-list"></div></div>
+        <div id="playlist-list" class="playlist-list"></div><div id="playlist-content" hidden><button id="back-to-playlists" class="text-button">← Все плейлисты</button><div class="list-toolbar"><h2 id="playlist-title"></h2><button id="playlist-play" class="chip">▶ Играть</button></div><div class="playlist-actions"><button id="playlist-rename" class="text-button">Переименовать</button><button id="playlist-delete" class="text-button">Удалить плейлист</button></div><div id="playlist-tracks" class="track-list"></div></div>
       </section>
       <section id="stats-view" class="view" hidden>
         <div class="section-heading"><div><p class="eyebrow">ТВОЙ МУЗЫКАЛЬНЫЙ РИТМ</p><h1>Прослушивания</h1></div><button id="refresh-stats" class="chip">Обновить</button></div>
@@ -111,7 +112,7 @@
       <p id="output-status" class="output-status" role="status" hidden></p><div class="player-utilities"><button id="output-device" class="icon-button" aria-label="Устройство воспроизведения"><svg class="icon"><use href="#i-device"/></svg><span>Устройство</span></button><button id="show-queue" class="icon-button" aria-label="Открыть очередь"><svg class="icon"><use href="#i-list"/></svg><span>Очередь</span></button><button id="current-actions" class="icon-button" aria-label="Действия с песней"><svg class="icon"><use href="#i-more"/></svg><span>Ещё</span></button></div>
     </div>
   </dialog>
-  <dialog id="action-dialog" tabindex="-1" class="track-details" aria-labelledby="action-title"><div class="details-header"><span class="sheet-drag-handle" aria-hidden="true"></span><span class="eyebrow">ТВОЯ МУЗЫКА</span><button id="close-action" class="icon-button" aria-label="Закрыть"><svg class="icon"><use href="#i-close"/></svg></button></div><div id="action-body" class="details-body"><h2 id="action-title" tabindex="-1"></h2><div id="action-content"></div></div></dialog>
+  <dialog id="action-dialog" tabindex="-1" class="track-details" aria-labelledby="action-title"><div class="details-header"><span class="sheet-drag-handle" aria-hidden="true"></span><span class="eyebrow">ТВОЯ МУЗЫКА</span><button id="close-action" class="icon-button" aria-label="Закрыть"><svg class="icon"><use href="#i-close"/></svg></button></div><div id="action-body" class="details-body"><div id="action-song" class="action-song" hidden></div><h2 id="action-title" tabindex="-1"></h2><div id="action-content"></div></div></dialog>
   <div id="audio-slot" hidden></div>
 </body>
 </html>

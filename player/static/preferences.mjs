@@ -58,3 +58,28 @@ export function shuffledQueue(queue, current = null, random = Math.random) {
 export function queueRequestIsCurrent(preferences, request, revision) {
   return request.revision === revision && preferences.queue[request.index] === request.id;
 }
+
+// Project one finite upcoming pass using the same transitions as actual playback.
+export function upcomingPlayback(preferences, current) {
+  let pending = { ...preferences, queue: [...preferences.queue], context: [...preferences.context] };
+  let cursor = current;
+  const upcoming = [];
+  for (let index = 0; index < preferences.queue.length; index++) {
+    const next = nextPlayback(pending, cursor, { automatic: true });
+    if (!next.id) break;
+    upcoming.push({ id: next.id, index, repeat: false });
+    pending = next.preferences; cursor = next.id;
+  }
+  const seen = new Set();
+  for (let index = 0; index <= pending.context.length; index++) {
+    const next = nextPlayback(pending, cursor, { automatic: true });
+    if (!next.id || seen.has(next.id)) break;
+    const repeat = pending.repeat === 'one';
+    upcoming.push({ id: next.id, index: null, repeat });
+    if (repeat) break;
+    seen.add(next.id);
+    pending = { ...next.preferences, contextTrack: next.fromQueue ? next.preferences.contextTrack : next.id };
+    cursor = next.id;
+  }
+  return upcoming;
+}

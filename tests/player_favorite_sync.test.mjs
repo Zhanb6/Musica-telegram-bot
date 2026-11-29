@@ -19,8 +19,9 @@ for (const initial of [false, true]) for (const paused of [false, true]) {
     const calls = [];
     const context = vm.createContext({
       state, track,
+      $: () => ({ append() {}, replaceChildren() {} }), decorateTrackArt() {},
       openActions: () => ({ append() {} }),
-      textElement: () => ({}),
+      textElement: () => ({ append() {}, setAttribute() {} }),
       actionButton: (_label, operation) => { operations.push(operation); return {}; },
       request: async (path, payload) => {
         calls.push({ path, payload });
