@@ -241,6 +241,59 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await (await self.client.get("/api/library", headers=other)).json())["tracks"], [])
         self.assertEqual((await self.client.get("/api/media/video000071", headers=other)).status, 404)
 
+    async def test_artist_topics_are_owned_actual_mappings_for_mp3_groups_only(self):
+        bot.record_sent_track(42, "https://www.youtube.com/watch?v=video000073", "Bad", "Bad topic", self.store.path, file_id="bad-file")
+        bot.record_sent_track(42, "https://www.youtube.com/watch?v=video000074", "Negative", "Negative topic", self.store.path, file_id="negative-file")
+        bot.record_sent_track(42, "https://www.youtube.com/watch?v=video000076", "Fraction", "Fraction topic", self.store.path, file_id="fraction-file")
+        bot.record_sent_track(42, "https://www.youtube.com/watch?v=video000077", "Text", "Text topic", self.store.path, file_id="text-file")
+        with closing(self.store.connect()) as db, db:
+            db.execute("UPDATE sent_tracks SET artist='VideoOnly',song_key='videoonly|video' WHERE video_id='video000072'")
+            db.executemany("INSERT INTO artist_topics VALUES (?,?,?)", [
+                (42, "artist", 71), (42, "__misc__", 72), (42, "__favorites__", 73),
+                (42, "videoonly", 74), (42, "orphan artist", 75), (42, "bad", 0),
+                (42, "negative", -9), (42, "fraction", 1.5), (42, "text", "broken"), (43, "artist", 9999),
+            ])
+        response = await self.client.get("/api/library?user_id=43", headers=self.headers)
+        self.assertEqual(response.status, 200)
+        data = await response.json()
+        self.assertEqual(data["artist_topics"], [{"artist": "Artist", "thread_id": 71}])
+        self.assertTrue({topic["artist"] for topic in data["artist_topics"]} <= {track["artist"] for track in data["tracks"]})
+        other = await self.login(43)
+        self.assertEqual((await (await self.client.get("/api/library", headers=other)).json())["artist_topics"], [])
+        bot.record_sent_track(43, "https://www.youtube.com/watch?v=video000075", "Artist", "Private song", self.store.path, file_id="private-file")
+        self.assertEqual((await (await self.client.get("/api/library", headers=other)).json())["artist_topics"],
+                         [{"artist": "Artist", "thread_id": 9999}])
+
+    async def test_artist_topics_use_aliases_canonical_priority_and_survive_topic_rename(self):
+        for video, artist, title in ((73, "Gruppa Skryptonite", "One"), (74, "Скриптонит", "Two"),
+                                     (75, "Сёстры", "Высота (feat. Скриптонит)")):
+            bot.record_sent_track(42, f"https://www.youtube.com/watch?v=video{video:06d}", artist, title,
+                                  self.store.path, file_id=f"file-{video}")
+        with closing(self.store.connect()) as db, db:
+            db.executemany("INSERT INTO artist_topics VALUES (?,?,?)", [
+                (42, "gruppa skryptonite", 88), (42, "группа скриптонит", 89),
+                (42, "сёстры", 101), (42, "__misc__", 71),
+            ])
+        legacy = await (await self.client.get("/api/library", headers=self.headers)).json()
+        self.assertEqual(legacy["artist_topics"], [{"artist": "Скриптонит", "thread_id": 88}])
+        duet = next(track for track in legacy["tracks"] if track["id"] == "video000075")
+        self.assertEqual((duet["artist"], duet["performer"]), ("Скриптонит", "Сёстры"))
+        # Three songs still qualify: stored topic existence, not the creation threshold, is authoritative.
+        self.assertEqual(sum(track["artist"] == "Скриптонит" for track in legacy["tracks"]), 3)
+        with closing(self.store.connect()) as db, db:
+            db.execute("INSERT INTO artist_topics VALUES (42,'скриптонит',99)")
+        renamed_bot = SimpleNamespace(edit_forum_topic=AsyncMock(), delete_message=AsyncMock())
+        update = SimpleNamespace(effective_chat=SimpleNamespace(id=42, type="private"),
+                                 effective_user=SimpleNamespace(id=42),
+                                 effective_message=SimpleNamespace(message_id=7000, message_thread_id=99,
+                                                                   reply_text=AsyncMock(return_value=SimpleNamespace(message_id=7001))))
+        original = bot.history_connection
+        with patch.object(bot, "history_connection", side_effect=lambda db_path=None: original(self.store.path)):
+            await bot.rename_topic_command(update, SimpleNamespace(bot=renamed_bot, args=["Моя", "музыка"]))
+        renamed_bot.edit_forum_topic.assert_awaited_once_with(chat_id=42, message_thread_id=99, name="Моя музыка")
+        canonical = await (await self.client.get("/api/library", headers=self.headers)).json()
+        self.assertEqual(canonical["artist_topics"], [{"artist": "Скриптонит", "thread_id": 99}])
+
     async def test_auth_csrf_origin_and_expired_session_required_for_all_private_routes(self):
         for path in ("/api/library", "/api/stats", "/api/media/video000071"):
             self.assertEqual((await self.client.get(path)).status, 401)

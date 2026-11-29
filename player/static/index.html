@@ -19,17 +19,16 @@
     <symbol id="i-note" viewBox="0 0 24 24"><path d="M10 17V5l10-2v12M10 9l10-2"/><ellipse cx="6.5" cy="17.5" rx="3.5" ry="2.5"/><ellipse cx="16.5" cy="15.5" rx="3.5" ry="2.5"/></symbol>
     <symbol id="i-chart" viewBox="0 0 24 24"><path d="M5 20V12M12 20V4M19 20V8" stroke-width="3"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-artists" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><path d="M3 21v-5a6 6 0 0 1 12 0v5M17 4a3 3 0 0 1 0 6m2 4a5 5 0 0 1 2 4v3"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
     <symbol id="i-heart" viewBox="0 0 24 24"><path d="M20 5c-3-3-7-1-8 1-1-2-5-4-8-1-5 5 8 15 8 15S25 10 20 5Z"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
   </svg>
 
-  <div id="chat-hint" class="chat-hint" role="status" hidden>Смахни окно вниз — плеер свернётся. Воспроизведение в фоне зависит от Telegram.</div>
   <main class="shell">
     <header class="brand-header">
       <div class="brand"><span class="brand-mark"><svg class="icon"><use href="#i-note"/></svg></span><span>musica<span class="brand-dot">.</span></span></div>
-      <button id="return-to-chat" class="header-chat" hidden>К чатам ↓</button>
     </header>
 
     <section id="gate" class="gate" aria-live="polite">
@@ -42,7 +41,8 @@
 
     <div id="app" hidden>
       <nav class="tabs" aria-label="Разделы плеера">
-        <button class="tab active" data-tab="library" aria-current="page"><svg class="icon"><use href="#i-note"/></svg>Библиотека</button>
+        <button class="tab" data-tab="library" aria-label="Библиотека песен"><svg class="icon"><use href="#i-note"/></svg>Песни</button>
+        <button class="tab active" data-tab="artists" aria-current="page"><svg class="icon"><use href="#i-artists"/></svg>Артисты</button>
         <button class="tab" data-tab="discover"><svg class="icon"><use href="#i-search"/></svg>Поиск</button>
         <button class="tab" data-tab="playlists"><svg class="icon"><use href="#i-list"/></svg>Плейлисты</button>
         <button class="tab" data-tab="stats"><svg class="icon"><use href="#i-chart"/></svg>Статистика</button>
@@ -51,12 +51,16 @@
       <div id="notice" class="notice" role="status" hidden><span id="notice-text"></span><button id="close-notice" class="icon-button" aria-label="Скрыть уведомление"><svg class="icon"><use href="#i-close"/></svg></button></div>
 
       <section id="library-view" class="view">
-        <div class="section-heading"><div><p class="eyebrow">СОХРАНЕНО ДЛЯ ТЕБЯ</p><h1>Моя музыка</h1></div><span class="count-badge" id="library-count">0</span></div>
+        <div class="section-heading"><div><p class="eyebrow">СОХРАНЕНО ДЛЯ ТЕБЯ</p><h1 id="library-title">Артисты</h1></div><span class="count-badge" id="library-count">0</span></div>
         <p id="library-description" class="section-description">Песни из твоей библиотеки в Telegram.</p>
+
         <label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="search" type="search" autocomplete="off" placeholder="Песня или исполнитель" aria-label="Найти песню или исполнителя"></label>
         <div class="library-options"><button id="favorites-filter" class="chip" aria-pressed="false">♡ Избранное</button><button id="library-queue" class="chip">Очередь</button><label><span class="sr-only">Сортировка</span><select id="sort-order"><option value="recent">По добавлению</option><option value="title">По названию</option><option value="artist">По артисту</option></select></label></div>
-        <div class="list-toolbar"><label class="artist-filter"><span class="sr-only">Исполнитель</span><select id="artist-filter"><option value="">Все исполнители</option></select></label><span id="visible-count" class="secondary"></span><button id="library-refresh" class="refresh-button" aria-label="Обновить библиотеку">↻</button></div>
-        <div id="track-list" class="track-list"></div>
+        <div class="list-toolbar"><label class="artist-filter"><span class="sr-only">Исполнитель</span><select id="artist-filter"><option value="">Все песни</option></select></label><span id="visible-count" class="secondary"></span><button id="library-refresh" class="refresh-button" aria-label="Обновить библиотеку">↻</button></div>
+
+        <div id="artist-browser" class="artist-browser"></div>
+        <div id="artist-detail" class="artist-detail" hidden><button id="back-to-artists" class="text-button">← Все артисты</button><h2 id="artist-detail-title"></h2><a id="open-artist-topic" class="topic-link" hidden>Открыть тему ↗</a><p id="artist-detail-count" class="section-description"></p></div>
+        <div id="track-list" class="track-list" hidden></div>
         <div id="library-empty" class="empty-state" hidden><svg class="icon empty-icon"><use href="#i-note"/></svg><h2 id="empty-title">Пока нет музыки</h2><p id="empty-message">Скачай песни через бота — они появятся здесь.</p><button id="empty-action" class="text-button">Вернуться в бот <svg class="icon"><use href="#i-arrow"/></svg></button></div>
       </section>
 
@@ -72,7 +76,7 @@
         <div id="playlist-list" class="playlist-list"></div><div id="playlist-content" hidden><div class="list-toolbar"><h2 id="playlist-title"></h2><button id="playlist-play" class="chip">▶ Слушать</button></div><div class="playlist-actions"><button id="playlist-rename" class="text-button">Переименовать</button><button id="playlist-delete" class="text-button">Удалить плейлист</button></div><div id="playlist-tracks" class="track-list"></div></div>
       </section>
       <section id="stats-view" class="view" hidden>
-        <div class="section-heading"><div><p class="eyebrow">ТВОЙ МУЗЫКАЛЬНЫЙ РИТМ</p><h1>Прослушивания</h1></div><span class="heading-icon"><svg class="icon"><use href="#i-chart"/></svg></span></div>
+        <div class="section-heading"><div><p class="eyebrow">ТВОЙ МУЗЫКАЛЬНЫЙ РИТМ</p><h1>Прослушивания</h1></div><button id="refresh-stats" class="chip">Обновить</button></div>
         <div class="periods" aria-label="Период статистики"><button data-period="7d" class="active" aria-pressed="true">7 дней</button><button data-period="30d" aria-pressed="false">30 дней</button><button data-period="all" aria-pressed="false">Всё время</button></div>
         <div class="stat-total"><span class="stat-label">Время в плеере</span><strong id="total-time">0 с</strong><span id="stat-summary">Начни с любимой песни</span><span class="stat-orbit" aria-hidden="true"></span></div>
         <p class="stats-note">Учитывается только прослушивание в этом плеере. Паузы и перемотки не добавляют время.</p>
@@ -91,11 +95,19 @@
       <div class="seek-control"><input id="seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Позиция воспроизведения" disabled><div class="time-labels"><span id="elapsed">0:00</span><span id="player-status" aria-live="polite"></span><span id="duration">0:00</span></div></div>
     </div>
   </section>
-  <dialog id="track-details" class="track-details" aria-labelledby="detail-title">
-    <div class="details-header"><span class="eyebrow">СЕЙЧАС ИГРАЕТ</span><button id="close-track-details" class="icon-button" aria-label="Закрыть сведения о песне"><svg class="icon"><use href="#i-close"/></svg></button></div>
-    <div class="details-body"><h2 id="detail-title"></h2><p id="detail-artist"></p><span id="detail-duration" class="secondary"></span><div class="detail-preferences"><button id="shuffle" class="chip" aria-pressed="false">Перемешать</button><button id="repeat" class="chip">Повтор: выкл.</button><button id="show-queue" class="chip">Очередь</button><button id="current-actions" class="chip">Действия с песней ···</button></div></div>
+  <dialog id="track-details" tabindex="-1" class="track-details full-player" aria-labelledby="detail-title">
+    <div class="details-header"><span id="full-player-heading" class="eyebrow">ПЛЕЕР</span><button id="close-track-details" class="icon-button" aria-label="Закрыть сведения о песне"><svg class="icon"><use href="#i-close"/></svg></button></div>
+    <div id="full-player-body" class="details-body">
+      <div id="full-player-art" class="track-art full-player-art" aria-hidden="true"></div>
+      <h2 id="detail-title" tabindex="-1"></h2><p id="detail-artist"></p><span id="detail-duration" class="secondary"></span>
+      <div class="detail-preferences"><button id="full-favorite" class="chip" aria-pressed="false">♡ В избранное</button><button id="shuffle" class="chip" aria-pressed="false">Перемешать</button><button id="repeat" class="chip">Повтор: выкл.</button><button id="show-queue" class="chip">Очередь</button><button id="output-device" class="chip">Устройство</button><button id="current-actions" class="chip">Действия с песней ···</button></div><p id="output-status" class="output-status" role="status" hidden></p>
+    </div>
+    <div class="full-transport">
+      <div class="seek-control full-seek"><input id="full-seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Позиция песни в большом плеере" disabled><div class="time-labels"><span id="full-elapsed">0:00</span><span id="full-status" role="status"></span><span id="full-duration">0:00</span></div></div>
+      <div class="full-playback-controls"><button id="full-previous" class="icon-button" aria-label="Предыдущая песня"><svg class="icon"><use href="#i-prev"/></svg></button><button id="full-play" class="full-play"><svg class="icon"><use href="#i-play"/></svg><span>Играть</span></button><button id="full-next" class="icon-button" aria-label="Следующая песня"><svg class="icon"><use href="#i-next"/></svg></button></div>
+    </div>
   </dialog>
-  <dialog id="action-dialog" class="track-details" aria-labelledby="action-title"><div class="details-header"><span class="eyebrow">ТВОЯ МУЗЫКА</span><button id="close-action" class="icon-button" aria-label="Закрыть"><svg class="icon"><use href="#i-close"/></svg></button></div><div id="action-body" class="details-body"><h2 id="action-title"></h2><div id="action-content"></div></div></dialog>
+  <dialog id="action-dialog" tabindex="-1" class="track-details" aria-labelledby="action-title"><div class="details-header"><span class="eyebrow">ТВОЯ МУЗЫКА</span><button id="close-action" class="icon-button" aria-label="Закрыть"><svg class="icon"><use href="#i-close"/></svg></button></div><div id="action-body" class="details-body"><h2 id="action-title" tabindex="-1"></h2><div id="action-content"></div></div></dialog>
   <div id="audio-slot" hidden></div>
 </body>
 </html>

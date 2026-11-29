@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validatePreferences, nextTrackId, nextPlayback, shuffledQueue } from '../player/static/preferences.mjs';
+import { validatePreferences, nextTrackId, nextPlayback, consumeQueuedRequest, queueRequestIsCurrent, shuffledQueue } from '../player/static/preferences.mjs';
 
 const tracks = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'blocked', supported: false }];
 
@@ -80,4 +80,42 @@ test('reload sanitizes both pending requests and automatic context against curre
   assert.equal(restored.contextTrack, null);
   assert.deepEqual(validatePreferences(restored, [{ id: 'new-user-song' }]).queue, []);
   assert.deepEqual(validatePreferences(restored, [{ id: 'new-user-song' }]).context, []);
+});
+
+
+test('prioritizing the immediate next context song does not play it twice after the explicit queue', () => {
+  const preferences = validatePreferences({ context: ['a', 'b', 'c'], contextTrack: 'a', queue: ['b'] }, tracks);
+  const request = nextPlayback(preferences, 'a', { automatic: true });
+  assert.equal(request.id, 'b');
+  assert.equal(nextPlayback(request.preferences, 'b', { automatic: true }).id, 'c');
+});
+
+
+test('queue row selection and automatic next share cursor advancement before resuming context', () => {
+  const preferences = validatePreferences({ context: ['a', 'b', 'c'], contextTrack: 'a', queue: ['b'] }, tracks);
+  const clicked = consumeQueuedRequest(preferences, 'a', 0);
+  assert.deepEqual(clicked, nextPlayback(preferences, 'a'));
+  assert.equal(nextPlayback(clicked.preferences, 'b', { automatic: true }).id, 'c');
+});
+
+test('clicking one duplicate queued request removes only its index and preserves remaining order', () => {
+  const preferences = validatePreferences({ context: ['a', 'b', 'c'], contextTrack: 'a', queue: ['c', 'b', 'b', 'a'] }, tracks);
+  const clicked = consumeQueuedRequest(preferences, 'a', 2);
+  assert.equal(clicked.id, 'b');
+  assert.deepEqual(clicked.preferences.queue, ['c', 'b', 'a']);
+  assert.equal(clicked.preferences.contextTrack, 'b');
+  assert.deepEqual(preferences.queue, ['c', 'b', 'b', 'a']);
+  assert.equal(consumeQueuedRequest(preferences, 'a', 99).id, null);
+});
+
+
+test('stale queue actions cannot address shifted indices, including duplicate song requests', () => {
+  const preferences = validatePreferences({ queue: ['b', 'b', 'c'] }, tracks);
+  const request = { revision: 10, index: 1, id: 'b' };
+  assert.equal(queueRequestIsCurrent(preferences, request, 10), true);
+  const consumed = consumeQueuedRequest(preferences, 'a', 0).preferences;
+  assert.equal(queueRequestIsCurrent(consumed, request, 11), false);
+  // Even the same song at the same shifted index is a different queue instance.
+  assert.equal(queueRequestIsCurrent(preferences, request, 11), false);
+  assert.equal(queueRequestIsCurrent(consumed, { revision: 11, index: 0, id: 'b' }, 11), true);
 });

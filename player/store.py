@@ -6,10 +6,11 @@ import math
 import secrets
 import sqlite3
 import time
+import unicodedata
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
-from bot import history_connection, library_groups
+from bot import history_connection, library_groups, primary_artist
 
 
 class PlayerError(Exception):
@@ -113,6 +114,29 @@ class Store:
         result = next((track for track in self.tracks(user_id) if track["id"] == track_id), None)
         if result is None:
             raise PlayerError(404, "not_found", "Эта песня не найдена в вашей MP3-библиотеке.")
+        return result
+
+    def artist_topics(self, user_id: int, artists: set[str]):
+        """Join owned library group names to saved topic keys, including legacy aliases."""
+        def normalize(value):
+            return unicodedata.normalize("NFKC", value).casefold()
+        with closing(self.connect()) as db:
+            rows = db.execute("SELECT artist_key,message_thread_id FROM artist_topics WHERE chat_id=?", (user_id,)).fetchall()
+        candidates = {}
+        for row in rows:
+            key, thread_id = row["artist_key"], row["message_thread_id"]
+            if (not isinstance(key, str) or normalize(key).strip() in {"__misc__", "__favorites__"}
+                    or type(thread_id) is not int or thread_id <= 0):
+                continue
+            for priority, candidate in enumerate((key, normalize(key), normalize(primary_artist(key)))):
+                value = (priority, key, thread_id)
+                if candidate not in candidates or value < candidates[candidate]:
+                    candidates[candidate] = value
+        result = []
+        for artist in sorted(artists, key=str.casefold):
+            key = normalize(primary_artist(artist))
+            if key in candidates:
+                result.append({"artist": artist, "thread_id": candidates[key][2]})
         return result
 
     def favorites(self, user_id: int):

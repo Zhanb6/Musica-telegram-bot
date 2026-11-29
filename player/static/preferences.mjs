@@ -25,10 +25,21 @@ export function nextTrackId(queue, current, { direction = 1, automatic = false, 
   return queue[next];
 }
 
+export function consumeQueuedRequest(preferences, current, index = 0) {
+  const id = preferences.queue[index];
+  if (id === undefined) return { id: null, fromQueue: true, preferences };
+  const contextNext = nextTrackId(preferences.context, preferences.contextTrack || current, { automatic: true, repeat: preferences.repeat === 'all' ? 'all' : 'off' });
+  return { id, fromQueue: true, preferences: {
+    ...preferences,
+    queue: preferences.queue.filter((_, position) => position !== index),
+    contextTrack: id === contextNext ? id : preferences.contextTrack,
+  } };
+}
+
 export function nextPlayback(preferences, current, { direction = 1, automatic = false } = {}) {
   // A deliberate queued request wins over automatic repeat-one as well.
   if (direction > 0 && preferences.queue.length) {
-    return { id: preferences.queue[0], fromQueue: true, preferences: { ...preferences, queue: preferences.queue.slice(1) } };
+    return consumeQueuedRequest(preferences, current);
   }
   if (automatic && preferences.repeat === 'one') return { id: current, fromQueue: true, preferences };
   const id = nextTrackId(preferences.context, preferences.contextTrack || current, { direction, automatic, repeat: preferences.repeat });
@@ -42,4 +53,8 @@ export function shuffledQueue(queue, current = null, random = Math.random) {
     [rest[i], rest[j]] = [rest[j], rest[i]];
   }
   return queue.includes(current) ? [current, ...rest] : rest;
+}
+
+export function queueRequestIsCurrent(preferences, request, revision) {
+  return request.revision === revision && preferences.queue[request.index] === request.id;
 }

@@ -111,6 +111,7 @@ async def auth(request):
 async def library(request):
     state, session = request.app[STATE], request[SESSION]
     tracks = await asyncio.to_thread(state["store"].tracks, session["user_id"])
+    topics = await asyncio.to_thread(state["store"].artist_topics, session["user_id"], {track["artist"] for track in tracks})
     cache = state["cache"]
     for track in tracks:
         file_id = track.pop("audio_file_id")
@@ -118,7 +119,7 @@ async def library(request):
         track["duration_seconds"] = await asyncio.to_thread(cache.duration, file_id)
         if not track["supported"]:
             track["reason"] = "MP3 больше доступного Telegram Bot API лимита 20 МБ."
-    return web.json_response({"tracks": tracks, "user": json.loads(session["user_json"])})
+    return web.json_response({"tracks": tracks, "artist_topics": topics, "user": json.loads(session["user_json"])})
 
 
 async def media(request):
