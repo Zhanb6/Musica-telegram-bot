@@ -1090,8 +1090,8 @@ body.keyboard-open .name-form .primary-button {margin-top:12px;min-height:44px;p
 
 .artist-detail,.artist-browser {scroll-margin-top:16px;}
 
-/* Five top-level destinations keep full labels and 44px touch targets. */
-.tabs {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));}
+/* Four top-level destinations keep full labels and 44px touch targets. */
+.tabs {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));}
 .tab {font-size:11px;min-height:60px;flex-direction:column;padding:8px 1px;gap:5px;}
 @media(max-width:500px) {
   .tabs {margin-left:-10px;margin-right:-10px;padding:4px 2px;gap:1px;}
@@ -1183,3 +1183,39 @@ body.keyboard-open .search-field input.compact-search-input {
 #action-dialog.compact-editor:has(#action-error) .details-header .icon-button {top:21px;}
 
 #action-dialog.compact-editor .name-form input:focus {outline:2px solid var(--accent);outline-offset:-3px;}
+
+
+/* Playlist transfer uses the existing sheet and its scroll/gesture boundary. */
+.transfer-content {min-width:0;max-width:100%;overflow-wrap:anywhere;}
+.transfer-content .secondary,
+.transfer-content .section-description,
+.transfer-content .import-error {white-space:normal;overflow-wrap:anywhere;overflow:visible;text-overflow:clip;min-width:0;max-width:100%;}
+.transfer-content select {box-sizing:border-box;display:block;width:100%;min-width:0;max-width:100%;}
+.transfer-content .transfer-controls button {max-width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere;}
+.transfer-content .transfer-choice>span {flex:1;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;}
+.transfer-content .transfer-candidate strong {white-space:normal;overflow-wrap:anywhere;}
+.transfer-launch {margin:0 0 16px;max-width:100%;white-space:normal;}
+.transfer-sources {color:var(--accent,#1ed760);font-size:14px;line-height:1.5;}
+.transfer-help {margin:12px 0 20px;line-height:1.55;}
+.transfer-help summary {cursor:pointer;min-height:44px;display:flex;align-items:center;}
+.transfer-help p {color:var(--muted,#a7a7a7);font-size:14px;}
+.transfer-file {display:flex;flex-direction:column;align-items:flex-start;gap:12px;margin-bottom:16px;}
+.transfer-file input {max-width:100%;font-size:16px;}
+#action-content textarea {box-sizing:border-box;width:100%;min-height:120px;margin-bottom:16px;background:#242424;color:#fff;border:1px solid #454545;border-radius:10px;padding:12px;font:inherit;font-size:16px;resize:vertical;}
+.transfer-controls {display:flex;flex-wrap:wrap;gap:10px;margin:16px 0;}
+.transfer-list {display:flex;flex-direction:column;gap:8px;}
+.transfer-row {padding:16px 0;border-bottom:1px solid #303030;min-width:0;}
+.transfer-row>strong,.transfer-choice span,.transfer-candidate strong {overflow-wrap:anywhere;}
+.transfer-row p {margin:7px 0;line-height:1.5;}
+.transfer-choice {display:flex;align-items:flex-start;gap:12px;min-height:44px;padding:8px 0;line-height:1.5;}
+.transfer-choice input {width:22px;height:22px;flex:none;accent-color:#1ed760;}
+.transfer-query {display:flex;gap:8px;margin:12px 0;}
+.transfer-query input {min-width:0;width:100%;box-sizing:border-box;background:#242424;color:#fff;border:1px solid #454545;border-radius:8px;padding:10px;font:inherit;font-size:16px;}
+.transfer-query button {flex:none;}
+.transfer-candidates {display:flex;flex-direction:column;gap:8px;}
+.transfer-candidate {display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:#242424;color:#fff;border:1px solid transparent;border-radius:8px;padding:10px;min-height:64px;}
+.transfer-candidate[aria-pressed=true] {border-color:#1ed760;}
+.transfer-candidate:disabled {opacity:.55;}
+.transfer-candidate img {width:48px;height:48px;object-fit:cover;flex:none;border-radius:4px;}
+.transfer-candidate>span {display:flex;flex-direction:column;gap:4px;min-width:0;}
+.transfer-status {line-height:1.55;overflow-wrap:anywhere;}

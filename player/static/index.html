@@ -50,7 +50,6 @@
         <button class="tab active" data-tab="artists" aria-current="page"><svg class="icon"><use href="#i-artists"/></svg>Артисты</button>
         <button class="tab" data-tab="discover"><svg class="icon"><use href="#i-search"/></svg>Поиск</button>
         <button class="tab" data-tab="playlists"><svg class="icon"><use href="#i-list"/></svg>Плейлисты</button>
-        <button class="tab" data-tab="stats"><svg class="icon"><use href="#i-chart"/></svg>Статистика</button>
       </nav>
 
       <p id="sync-status" class="sync-status" role="status"></p><div id="sync-conflict" class="sync-conflict" hidden><p>Настройки изменились на другом устройстве. Какие оставить?</p><button id="sync-remote" class="chip">Использовать оттуда</button><button id="sync-local" class="chip">Оставить здесь</button></div>
@@ -80,12 +79,14 @@
         <p class="section-description">Найди песню или вставь ссылку YouTube. Добавленная музыка сохранится в твоей библиотеке.</p>
         <form id="discover-form" class="discover-form"><label class="search-field"><svg class="icon"><use href="#i-search"/></svg><input id="discover-query" type="search" required minlength="2" maxlength="300" placeholder="Песня, артист или ссылка" aria-label="Поиск музыки"></label><button id="discover-submit" class="primary-button" type="submit">Найти</button></form>
         <div id="discover-recents" class="search-recents" aria-label="Недавние поиски" hidden></div>
+        <button id="open-transfer-search" class="chip transfer-launch">Перенести музыку</button>
         <button id="open-recognition" class="chip recognition-launch">🎙 Что играет рядом?</button>
         <p id="discover-status" class="section-description" role="status">Введи название или исполнителя.</p><div id="discover-results" class="track-list"></div>
       </section>
       <section id="playlists-view" class="view" hidden>
         <div class="section-heading"><div><p class="eyebrow">МУЗЫКА ПО НАСТРОЕНИЮ</p><h1>Плейлисты</h1></div><button id="create-playlist" class="chip">+ Создать</button></div>
         <p class="section-description">Собери любимые песни. Добавляй их через меню ··· рядом с треком.</p>
+        <button id="open-transfer-playlists" class="chip transfer-launch">Перенести из Spotify, Яндекс Музыки или Apple Music</button>
         <div id="playlist-list" class="playlist-list"></div><div id="playlist-content" hidden><button id="back-to-playlists" class="text-button">← Все плейлисты</button><div class="list-toolbar"><h2 id="playlist-title"></h2><button id="playlist-play" class="chip">▶ Играть</button></div><div class="playlist-actions"><button id="playlist-rename" class="text-button">Переименовать</button><button id="playlist-delete" class="text-button">Удалить плейлист</button></div><div id="playlist-tracks" class="track-list"></div></div>
       </section>
       <section id="stats-view" class="view" hidden>

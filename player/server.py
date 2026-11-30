@@ -17,6 +17,7 @@ from .auth import public_origin, verify_init_data
 from .media import MediaCache, TelegramMedia
 from .store import PlayerError, Store
 from .recognition import MAX_AUDIO_BYTES, RecognitionError, RecognitionService
+from .transfer import MAX_EXPORT_BYTES, parse_export, append_tracks
 
 
 COOKIE = "musica_session"
@@ -291,6 +292,35 @@ async def playlist_update(request):
     return web.json_response({"playlist": playlist})
 
 
+async def transfer_append(request):
+    data = await body(request)
+    playlist = await asyncio.to_thread(append_tracks, request.app[STATE]["store"], request[SESSION]["user_id"],
+                                      request.match_info["playlist_id"], data.get("track_ids"))
+    return web.json_response({"playlist": playlist})
+
+
+async def transfer_preview(request):
+    # Metadata only: never fetch arbitrary URLs or start an audio download here.
+    if request.content_type != "multipart/form-data":
+        raise PlayerError(400, "invalid_export", "Загрузи файл или вставь список песен.")
+    try:
+        reader = await request.multipart()
+        part = await reader.next()
+        if not isinstance(part, aiohttp.BodyPartReader) or part.name != "file":
+            raise PlayerError(400, "invalid_export", "Выбери файл со списком песен.")
+        raw = bytearray()
+        while chunk := await part.read_chunk(8192):
+            raw.extend(chunk)
+            if len(raw) > MAX_EXPORT_BYTES:
+                raise PlayerError(413, "export_too_large", "Файл должен быть не больше 1 МБ.")
+        filename = part.filename or "Перенесённая музыка"
+        if await reader.next() is not None:
+            raise PlayerError(400, "invalid_export", "Загружай по одному файлу.")
+    except (ValueError, AssertionError):
+        raise PlayerError(400, "invalid_export", "Не удалось прочитать файл со списком песен.") from None
+    return web.json_response(await asyncio.to_thread(parse_export, bytes(raw), filename))
+
+
 async def catalog_search(request):
     results = await request.app[STATE]["catalog"].search(request[SESSION]["user_id"], request.query.get("q", ""))
     return web.json_response({"results": results})
@@ -354,6 +384,8 @@ def create_app(config: Config, *, store=None, downloader=None, catalog=None, rec
     app.router.add_post("/api/playlists", playlists)
     app.router.add_post("/api/playlists/{playlist_id}", playlist_update)
     app.router.add_post("/api/playlists/{playlist_id}/{action:delete}", playlist_update)
+    app.router.add_post("/api/transfer/preview", transfer_preview)
+    app.router.add_post("/api/transfer/playlists/{playlist_id}/append", transfer_append)
     app.router.add_get("/api/search", catalog_search)
     app.router.add_post("/api/library/add", catalog_add)
     app.router.add_get("/api/jobs/{job_id}", catalog_status)

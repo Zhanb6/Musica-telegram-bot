@@ -1,6 +1,7 @@
 import { PreferenceSync } from './sync.mjs';
 import { ownedResume, readResume, writeResume, newestResume, playbackFailure } from './resume.mjs';
 import { RecognitionRecorder } from './recognition.mjs';
+import { PlaylistTransfer } from './transfer.mjs';
 import { bindQueueDrag } from './queue_drag.mjs';
 import { pageScrollPosition, scrollPageTo } from './modal_scroll.mjs';
 import { bindBackGesture } from './navigation.mjs';
@@ -85,6 +86,7 @@ function notice(message) {
 }
 
 function authFailed(message, title = 'Открой плеер через бота') {
+  state.transfer?.reset();
   recordResume(true);
   state.sessionGeneration++; state.sync?.dispose(); cancelRecognition(); state.reporter?.abandon();
   state.allowAutoAdvance = false; state.finishPlayback = null;
@@ -417,10 +419,11 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
     if (audio.paused || audio.ended || audio.readyState < 3) return;
     state.allowAutoAdvance = true; state.hasPlayedCurrent = true; state.trackErrors.delete(track.id); recordResume(true, false, true);
     for (const job of state.addJobs.values()) if (job.trackId === track.id) job.blocked = false;
-    reporter.playing(audio.currentTime);
+    reporter.playing(audio.currentTime, audio.playbackRate);
     setPlayerStatus('Играет');
     renderPlaybackState();
   });
+  listen('ratechange', () => reporter.sample(audio.currentTime, audio.playbackRate));
   listen('timeupdate', () => { state.mediaLastPosition = audio.currentTime; reporter.sample(audio.currentTime, audio.playbackRate); renderProgress(); recordResume(); });
   listen('loadedmetadata', () => {
     if (audio.readyState < 1) return;
@@ -451,7 +454,7 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
   listen('seeked', () => {
     state.mediaLastPosition = audio.currentTime; recordResume(true);
     state.seeking = false; state.seekTarget = null;
-    if (!audio.paused && audio.readyState >= 3) reporter.playing(audio.currentTime);
+    if (!audio.paused && audio.readyState >= 3) reporter.playing(audio.currentTime, audio.playbackRate);
     setPlayerStatus(audio.paused ? 'Пауза' : 'Играет');
     renderProgress();
   });
@@ -752,6 +755,7 @@ function updateKeyboardLayout() {
 }
 
 function resetOwnerPresentation() {
+  state.transfer?.reset();
   state.statsRequest++; state.playlists = []; state.favorites = new Set();
   state.selectedArtist = null; state.selectedPlaylist = null; state.onlyFavorites = false;
   state.artistListScrollY = 0; state.playlistListScrollY = 0; state.contextLimitNotice = null;
@@ -1631,6 +1635,26 @@ async function addMusic(result) {
   finally { entry.active = false; if (currentEntry()) renderDiscover(); }
 }
 
+function openTransfer() {
+  state.transfer ||= new PlaylistTransfer({
+    request,
+    getIdentity: () => state.csrf ? `${state.userId}:${state.sessionGeneration}` : null,
+    getTracks: () => state.tracks,
+    openContent: () => { const content = openActions('Перенести музыку'); state.actionView = 'transfer'; return content; },
+    isVisible: () => state.actionView === 'transfer' && $('action-dialog').open,
+    onSaved: async playlist => {
+      const owner = state.userId, generation = state.sessionGeneration;
+      if (!state.csrf) return;
+      if (!await refreshLibrary()) return;
+      const result = await request('/api/playlists');
+      if (owner !== state.userId || generation !== state.sessionGeneration) return;
+      state.playlists = result.playlists; renderPlaylists();
+      if (playlist?.id) notice(`Плейлист «${playlist.name}» сохранён`);
+    },
+  });
+  state.transfer.show();
+}
+
 $('retry-auth').addEventListener('click', initialize);
 $('open-bot').addEventListener('click', event => {
   if (typeof telegram?.openTelegramLink !== 'function') return;
@@ -1706,6 +1730,8 @@ $('mix-play').addEventListener('click', () => {
   if (!ids.length) return; setContext(ids, false, ids[0]); playTrack(state.tracks.find(track => track.id === ids[0]));
 });
 $('open-recognition').addEventListener('click', openRecognition);
+$('open-transfer-search').addEventListener('click', openTransfer);
+$('open-transfer-playlists').addEventListener('click', openTransfer);
 window.addEventListener('focus', () => { if (state.csrf) state.sync?.refresh(); });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
@@ -1833,14 +1859,9 @@ for (const id of ['seek', 'full-seek']) {
     if (!canUse() || !Number.isFinite(state.audio.duration)) return;
     state.seeking = false; state.seekTarget = null;
     state.audio.currentTime = Math.max(0, Math.min(state.audio.duration, Number(slider.value)));
-    if (!state.audio.seeking && !state.audio.paused) state.reporter?.playing(state.audio.currentTime);
+    if (!state.audio.seeking && !state.audio.paused) state.reporter?.playing(state.audio.currentTime, state.audio.playbackRate);
   });
 }
-setInterval(() => {
-  if (!state.audio || state.audio.paused || state.audio.seeking || state.audio.readyState < 3) return;
-  state.reporter?.sample(state.audio.currentTime, state.audio.playbackRate);
-  state.reporter?.progress();
-}, 5000);
 window.addEventListener('pagehide', () => {
   recordResume(true); state.sync?.flush({ keepalive: true }); cancelRecognition(); cleanupQueueDrag();
   if (state.actionView === 'recognition') closeSheet($('action-dialog'), { immediate: true });
@@ -1855,7 +1876,7 @@ window.addEventListener('pageshow', () => {
   if (state.csrf) state.sync?.refresh();
   resumeBackgroundPlayback();
   transport.keepalive = false;
-  if (state.audio && !state.audio.paused && state.audio.readyState >= 3) state.reporter?.playing(state.audio.currentTime);
+  if (state.audio && !state.audio.paused && state.audio.readyState >= 3) state.reporter?.playing(state.audio.currentTime, state.audio.playbackRate);
 });
 const layoutObserver = new ResizeObserver(measurePlayer);
 layoutObserver.observe($('now-playing'));

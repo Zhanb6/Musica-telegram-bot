@@ -4028,8 +4028,8 @@ async def findout_action_impl(update: Update, context: ContextTypes.DEFAULT_TYPE
     await update_track_controls(context, query, job_id, job, changed_indexes={index}, previous_selected=previous_selected)
 
 
-def stats_view(chat_id: int, user_id: int, page: int) -> tuple[str, InlineKeyboardMarkup]:
-    groups = library_groups(chat_id)
+def stats_view(chat_id: int, user_id: int, page: int, db_path: Path = HISTORY_DB) -> tuple[str, InlineKeyboardMarkup]:
+    groups = library_groups(chat_id, db_path)
     groups.sort(key=lambda group: (-len(group[1]), group[0].casefold()))
     total = sum(len(tracks) for _, tracks in groups)
     misc = sum(len(tracks) for _, tracks in groups if len(tracks) < ARTIST_TOPIC_THRESHOLD)
@@ -4058,15 +4058,68 @@ def stats_view(chat_id: int, user_id: int, page: int) -> tuple[str, InlineKeyboa
         navigation.append(InlineKeyboardButton("▶️", callback_data=f"stats:{user_id}:{page + 1}"))
     if navigation:
         rows.append(navigation)
+    if chat_id == user_id:
+        rows.append([InlineKeyboardButton("🎧 Прослушивания", callback_data=f"lstat:{user_id}:7d")])
     rows.append([InlineKeyboardButton("✖️ Закрыть", callback_data=f"stats:{user_id}:close")])
     return "\n".join(lines)[:4000], InlineKeyboardMarkup(rows)
 
 
+def listening_stats_view(user_id: int, period: str, db_path: Path = HISTORY_DB) -> tuple[str, InlineKeyboardMarkup]:
+    # Import lazily: the player store also uses the bot's existing library helpers.
+    from player.store import Store
+
+    result = Store(db_path).stats(user_id, period)
+
+    def duration(value):
+        seconds = max(0, int(value))
+        hours, remainder = divmod(seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        return f"{hours} ч {minutes:02d} мин {seconds:02d} с" if hours else f"{minutes} мин {seconds:02d} с" if minutes else f"{seconds} с"
+
+    def name(value, limit):
+        text = " ".join("".join(char for char in str(value or "Без названия")
+                                if unicodedata.category(char)[0] != "C").split()) or "Без названия"
+        return text if len(text) <= limit else text[:limit - 1] + "…"
+
+    labels = {"7d": "7 дней", "30d": "30 дней", "all": "Всё время"}
+    lines = [f"🎧 Прослушивания · {labels[period]}",
+             f"Время в плеере: {duration(result['total_seconds'])}",
+             f"Песен: {len(result['tracks'])} · Исполнителей: {len(result['artists'])}"]
+    if not result["tracks"]:
+        lines.extend(["", "Пока нет прослушиваний. Включите музыку в плеере Listen!."])
+    else:
+        lines.extend(["", "Любимые песни"])
+        for index, track in enumerate(result["tracks"][:5], 1):
+            lines.append(f"{index}. {name(track['title'], 90)} — {name(track['artist'], 55)} · {duration(track['seconds'])}")
+        lines.extend(["", "Любимые исполнители"])
+        for index, artist in enumerate(result["artists"][:5], 1):
+            lines.append(f"{index}. {name(artist['artist'], 90)} · {duration(artist['seconds'])}")
+    lines.extend(["", "Только прослушивание в плеере. Паузы и перемотки не учитываются.",
+                  "Последние секунды появятся после отправки статистики — обычно до 30 с воспроизведения, либо при паузе.",
+                  "Границы дней: UTC. Отчёт обновляется только по запросу."])
+    rows = [[InlineKeyboardButton(("✓ " if value == period else "") + label, callback_data=f"lstat:{user_id}:{value}")
+             for value, label in labels.items()],
+            [InlineKeyboardButton("↻ Обновить", callback_data=f"lstat:{user_id}:{period}"),
+             InlineKeyboardButton("🎵 Библиотека", callback_data=f"stats:{user_id}:0")],
+            [InlineKeyboardButton("✖️ Закрыть", callback_data=f"stats:{user_id}:close")]]
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
 async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat, user = update.effective_chat, update.effective_user
+    if user is None or chat is None:
+        return
+    if chat.type == "private" and chat.id != user.id:
+        await update.effective_message.reply_text("Откройте статистику в своём личном чате с ботом.")
+        return
+    db_path = context.application.bot_data.get("history_db_path", HISTORY_DB)
     try:
-        text, markup = stats_view(update.effective_chat.id, update.effective_user.id, 0)
-    except (sqlite3.Error, OSError) as exc:
-        LOG.warning("Could not open stats: %s", exc)
+        if chat.type == "private":
+            text, markup = await asyncio.to_thread(listening_stats_view, user.id, "7d", db_path)
+        else:
+            text, markup = await asyncio.to_thread(stats_view, chat.id, user.id, 0, db_path)
+    except (sqlite3.Error, OSError):
+        LOG.warning("Could not open stats")
         await update.effective_message.reply_text("Не удалось открыть статистику.")
         return
     await update.effective_message.reply_text(text, reply_markup=markup)
@@ -4078,8 +4131,12 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 async def stats_action(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
-    _, owner, action = query.data.split(":", 2)
-    if query.from_user.id != int(owner):
+    match = re.fullmatch(r"stats:(\d+):(\d+|close)", query.data or "")
+    if not match:
+        await query.answer("Откройте /stats заново.", show_alert=True)
+        return
+    owner, action = match.groups()
+    if query.from_user.id != int(owner) or query.message is None:
         await query.answer("Это чужая статистика.", show_alert=True)
         return
     await query.answer()
@@ -4090,10 +4147,31 @@ async def stats_action(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             pass
         return
     try:
-        text, markup = stats_view(query.message.chat_id, int(owner), int(action))
+        db_path = context.application.bot_data.get("history_db_path", HISTORY_DB)
+        text, markup = await asyncio.to_thread(stats_view, query.message.chat_id, int(owner), int(action), db_path)
         await query.edit_message_text(text, reply_markup=markup)
-    except (sqlite3.Error, OSError) as exc:
-        LOG.warning("Could not update stats: %s", exc)
+    except (sqlite3.Error, OSError, TelegramError):
+        LOG.warning("Could not update stats")
+
+
+async def listening_stats_action(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    match = re.fullmatch(r"lstat:(\d+):(7d|30d|all)", query.data or "")
+    if not match:
+        await query.answer("Откройте /stats заново.", show_alert=True)
+        return
+    owner, period = match.groups()
+    if (query.message is None or query.from_user.id != int(owner)
+            or query.message.chat.type != "private" or query.message.chat.id != int(owner)):
+        await query.answer("Прослушивания доступны только в своём личном чате с ботом.", show_alert=True)
+        return
+    await query.answer()
+    try:
+        db_path = context.application.bot_data.get("history_db_path", HISTORY_DB)
+        text, markup = await asyncio.to_thread(listening_stats_view, int(owner), period, db_path)
+        await query.edit_message_text(text, reply_markup=markup)
+    except (sqlite3.Error, OSError, TelegramError):
+        LOG.warning("Could not update listening stats")
 
 
 async def change_favorite(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -4282,7 +4360,7 @@ async def configure_commands(app: Application) -> None:
             BotCommand("favorite", "Добавить песню в избранное (ответом)"),
             BotCommand("unfavorite", "Удалить песню из избранного (ответом)"),
             BotCommand("favorites", "Мои избранные песни"),
-            BotCommand("stats", "Статистика песен и исполнителей"),
+            BotCommand("stats", "Время прослушивания, песни и артисты"),
             BotCommand("share", "Поделиться подборкой MP3"),
             BotCommand("unshare", "Закрыть доступ к подборке"),
         ])
@@ -4404,6 +4482,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(search_song_action, pattern=r"^searchsong:[a-f0-9]{12}:\d+$"))
     app.add_handler(CallbackQueryHandler(favorites_action, pattern=r"^fav:\d+:(?:\d+|close)$"))
     app.add_handler(CallbackQueryHandler(stats_action, pattern=r"^stats:\d+:(?:\d+|close)$"))
+    app.add_handler(CallbackQueryHandler(listening_stats_action, pattern=r"^lstat:\d+:(?:7d|30d|all)$"))
     app.add_handler(CallbackQueryHandler(findout_action, pattern=r"^find:[a-f0-9]{12}:(?:\d+|one:\d+|download|close)$"))
     app.add_handler(CallbackQueryHandler(cancel_download, pattern=r"^cancel:[a-f0-9]{12}$"))
     app.add_handler(CallbackQueryHandler(retry_download, pattern=r"^retry:[a-f0-9]{12}:(?:run|close)$"))

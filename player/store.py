@@ -73,6 +73,14 @@ class Store:
                     event TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS player_history_user_started ON player_history(user_id,started,id);
             """)
+            # Existing active legacy sessions remain valid; their first new playing
+            # event establishes the server-owned sampled-progress budget.
+            db.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(player_playbacks)")}
+            for name, definition in (("segment_started", "REAL"), ("segment_credit", "REAL NOT NULL DEFAULT 0"),
+                                     ("sampled_seconds", "REAL NOT NULL DEFAULT 0")):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE player_playbacks ADD COLUMN {name} {definition}")
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -266,7 +274,7 @@ class Store:
             db.execute("INSERT INTO player_active VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET playback_id=excluded.playback_id", (
                 user_id, playback_id,
             ))
-        return {"playback_id": playback_id, "seq": 0}
+        return {"playback_id": playback_id, "seq": 0, "sampled_progress": True, "progress_interval_seconds": 30}
 
     def event(self, user_id: int, data: dict):
         seq, position, event = data.get("seq"), data.get("position"), data.get("event")
@@ -275,7 +283,17 @@ class Store:
                 or event not in {"playing", "progress", "pause", "buffering", "seek", "ended"}
                 or not isinstance(data.get("playback_id"), str)):
             raise PlayerError(400, "invalid_event", "Некорректное событие плеера.")
-        fingerprint = hashlib.sha256(json.dumps({"event": event, "position": position}, sort_keys=True).encode()).hexdigest()
+        sampled = "listened_seconds" in data or "sampled_seconds" in data
+        listened, sampled_seconds = data.get("listened_seconds"), data.get("sampled_seconds")
+        if sampled and (event != "progress"
+                        or type(listened) not in (int, float) or not math.isfinite(listened) or not 0 <= listened <= 60
+                        or type(sampled_seconds) not in (int, float) or not math.isfinite(sampled_seconds)
+                        or not 0 < sampled_seconds <= 86400):
+            raise PlayerError(400, "invalid_event", "Некорректный интервал прослушивания.")
+        identity = {"event": event, "position": position}
+        if sampled:
+            identity.update(listened_seconds=listened, sampled_seconds=sampled_seconds)
+        fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         now = self.clock()
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
@@ -290,23 +308,50 @@ class Store:
                 return json.loads(previous["response"])
             if seq != row["seq"] + 1:
                 raise PlayerError(409, "out_of_order", "События воспроизведения пришли не по порядку.")
+            reported_position = position
             if row["duration"] is not None:
                 position = min(position, row["duration"])
             elapsed, advance = now - row["last_at"], position - row["position"]
             credit = 0.0
-            if event == "progress" and row["playing"] and 0 <= elapsed <= 20 and 0 < advance <= elapsed * 1.5 + 0.5:
-                credit = min(advance, elapsed)
-            playing = event == "playing" or (event == "progress" and bool(row["playing"]) and 0 <= advance <= elapsed * 1.5 + 0.5)
+            segment_started, segment_credit = row["segment_started"], row["segment_credit"]
+            previous_sampled = row["sampled_seconds"]
+            credit_end = now
+            if sampled:
+                sample_span = sampled_seconds - previous_sampled
+                # Client samples may arrive together after a retry. Spend a shared
+                # server-clock budget, not fresh elapsed time for every packet.
+                reported_advance = reported_position - row["position"]
+                continuous = (row["playing"] and segment_started is not None and 0 < sample_span <= 60
+                              and advance > 0 and 0 < reported_advance <= sample_span * 4 + 0.75
+                              and listened <= sample_span + 0.001 and listened <= reported_advance / 0.25 + 0.001)
+                if continuous:
+                    budget = max(0, now - segment_started - segment_credit)
+                    bounded_listened = listened * min(1, advance / reported_advance)
+                    credit = min(bounded_listened, budget)
+                    credit_end = min(now, segment_started + sampled_seconds)
+                playing = bool(continuous)
+                previous_sampled = max(previous_sampled, sampled_seconds)
+            else:
+                if event == "progress" and row["playing"] and 0 <= elapsed <= 20 and 0 < advance <= elapsed * 1.5 + 0.5:
+                    credit = min(advance, elapsed)
+                playing = event == "playing" or (event == "progress" and bool(row["playing"]) and 0 <= advance <= elapsed * 1.5 + 0.5)
+            if event == "playing":
+                segment_started, segment_credit, previous_sampled = now, 0, 0
+            elif event == "progress":
+                segment_credit += credit
+            else:
+                segment_started, segment_credit, previous_sampled = None, 0, 0
             total = row["total"] + credit
-            db.execute("UPDATE player_playbacks SET position=?,last_at=?,playing=?,seq=?,total=? WHERE id=?", (
-                position, now, int(playing), seq, total, row["id"],
+            db.execute("UPDATE player_playbacks SET position=?,last_at=?,playing=?,seq=?,total=?,"
+                       "segment_started=?,segment_credit=?,sampled_seconds=? WHERE id=?", (
+                position, now, int(playing), seq, total, segment_started, segment_credit, previous_sampled, row["id"],
             ))
             if credit:
-                cursor = now - credit
-                while cursor < now:
+                cursor = credit_end - credit
+                while cursor < credit_end:
                     day = datetime.fromtimestamp(cursor, timezone.utc).date()
                     boundary = datetime.combine(day + timedelta(days=1), datetime.min.time(), timezone.utc).timestamp()
-                    stop = min(now, boundary)
+                    stop = min(credit_end, boundary)
                     db.execute("INSERT INTO player_daily VALUES (?,?,?,?,?,?,?) ON CONFLICT(user_id,track_id,artist,title,day) "
                                "DO UPDATE SET seconds=seconds+excluded.seconds,updated=excluded.updated", (
                                    user_id, row["track_id"], row["artist"], row["title"], day.isoformat(), stop - cursor, now,
