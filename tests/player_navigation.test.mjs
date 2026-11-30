@@ -17,7 +17,7 @@ test('touch edge gesture allows row but blocks vertical/cancel/input gestures an
   const target = { closest: () => null };
   const fire = (name, x, y, extra = {}) => {
     const point = { clientX: x, clientY: y };
-    const event = { target, touches: [point], changedTouches: [point], cancelable: true, preventDefault() { this.prevented = true; }, ...extra };
+    const event = { target, touches: name === 'touchend' || name === 'touchcancel' ? [] : [point], changedTouches: [point], cancelable: true, preventDefault() { this.prevented = true; }, ...extra };
     handlers[name](event); return event;
   };
   fire('touchstart', 20, 200); fire('touchmove', 28, 240); fire('touchend', 100, 260);

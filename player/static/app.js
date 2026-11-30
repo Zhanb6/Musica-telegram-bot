@@ -86,6 +86,7 @@ function notice(message) {
 }
 
 function authFailed(message, title = 'Открой плеер через бота') {
+  state.backGesture?.cancel();
   state.transfer?.reset();
   recordResume(true);
   state.sessionGeneration++; state.sync?.dispose(); cancelRecognition(); state.reporter?.abandon();
@@ -513,6 +514,7 @@ function togglePlay() {
 }
 
 function openFullPlayer(track, context = state.filtered) {
+  state.backGesture?.cancel();
   state.preview = track;
   state.previewContext = context.map(item => item.id);
   state.previewFollowsCurrent = track.id === state.current?.id;
@@ -667,6 +669,7 @@ async function loadStats(flush = true) {
 }
 
 function switchTab(tab, { root = false } = {}) {
+  state.backGesture?.cancel();
   if (state.actionView === 'recognition' && tab !== state.tab) { cancelRecognition(); closeSheet($('action-dialog'), { immediate: true }); }
   if (root) {
     state.libraryChild = null;
@@ -755,6 +758,7 @@ function updateKeyboardLayout() {
 }
 
 function resetOwnerPresentation() {
+  state.backGesture?.cancel();
   state.transfer?.reset();
   state.statsRequest++; state.playlists = []; state.favorites = new Set();
   state.selectedArtist = null; state.selectedPlaylist = null; state.onlyFavorites = false;
@@ -770,6 +774,7 @@ function resetOwnerPresentation() {
 }
 
 async function initialize() {
+  state.backGesture?.cancel();
   recordResume(true);
   state.sync?.dispose(); cancelRecognition(); state.reporter?.abandon(); state.allowAutoAdvance = false; state.finishPlayback = null; state.audio?.pause();
   const authentication = ++state.sessionGeneration;
@@ -1067,6 +1072,7 @@ function actionError(message) {
 }
 
 function openActions(title) {
+  state.backGesture?.cancel();
   cleanupQueueDrag(); if (state.actionView === 'recognition') cancelRecognition();
   state.actionView = null; state.queueRevision++;
   $('action-title').textContent = title; $('action-title').hidden = false;
@@ -1681,11 +1687,16 @@ function leaveHiddenLibrary() {
   }
 }
 
+function backGestureIdentity() {
+  return JSON.stringify([state.userId, state.sessionGeneration, state.tab, state.selectedArtist, state.selectedPlaylist, state.libraryChild, state.onlyHidden]);
+}
+
 function canGoBack() {
   return Boolean(topSheet() || (state.tab === 'artists' && state.selectedArtist !== null) || (state.tab === 'playlists' && state.selectedPlaylist !== null) || (state.tab === 'library' && (state.onlyHidden || state.libraryChild)));
 }
 
 function goBack() {
+  state.backGesture?.cancel();
   const sheet = topSheet();
   if (sheet) { closeSheet(sheet); return; }
   if (state.tab === 'artists' && state.selectedArtist !== null) {
@@ -1701,6 +1712,11 @@ function goBack() {
 }
 
 function syncBackButton() {
+  const route = backGestureIdentity();
+  if (state.backGestureRoute !== route) {
+    state.backGestureRoute = route; state.backGestureEpoch = (state.backGestureEpoch || 0) + 1;
+    state.backGesture?.cancel();
+  }
   const available = canGoBack();
   $('page-back').hidden = !available || Boolean(topSheet()) || (state.tab === 'artists' && state.selectedArtist !== null) || (state.tab === 'playlists' && state.selectedPlaylist !== null) || Boolean(state.libraryChild);
   if (available) telegram?.BackButton?.show(); else telegram?.BackButton?.hide();
@@ -1883,12 +1899,14 @@ layoutObserver.observe($('now-playing'));
 layoutObserver.observe($('bottom-nav'));
 const topSheet = () => [...document.querySelectorAll('dialog[open]')].at(-1);
 for (const dialog of [$('track-details'), $('action-dialog')]) {
-  bindSheetGestures(dialog, { isTop: () => topSheet() === dialog, canDrag: () => !dialog.classList.contains('sheet-closing') && !document.activeElement?.matches('input:not([type="range"]):not([type="button"]):not([type="submit"]),textarea,select') });
+  bindSheetGestures(dialog, { isTop: () => topSheet() === dialog, canDrag: target => !dialog.classList.contains('sheet-closing') && (Boolean(target?.closest?.('.details-header')) || !document.activeElement?.matches('input:not([type="range"]):not([type="button"]):not([type="submit"]),textarea,select')) });
   dialog.addEventListener('close', syncBackButton);
 }
 telegram?.BackButton?.onClick(goBack);
-bindBackGesture(document, {
-  canGoBack: () => canGoBack() && !topSheet() && !document.activeElement?.matches('input,textarea,select'),
+state.backGesture = bindBackGesture(document, {
+  getTarget: () => document.querySelector('.view:not([hidden])'),
+  getIdentity: () => `${state.backGestureEpoch || 0}:${backGestureIdentity()}`,
+  canGoBack: () => Boolean(state.csrf) && !$('app').hidden && canGoBack() && !topSheet() && !document.activeElement?.matches('input,textarea,select'),
   goBack,
 });
 window.addEventListener('resize', updateKeyboardLayout);
@@ -1900,7 +1918,7 @@ updateKeyboardLayout();
 if (telegram) {
   telegram.ready();
   telegram.expand();
-  telegram.enableVerticalSwipes?.();
+  telegram.disableVerticalSwipes?.();
   if (telegram.isVersionAtLeast?.('8.0') && telegram.requestFullscreen) { try { telegram.requestFullscreen(); } catch {} }
   try { telegram.setHeaderColor('#121212'); telegram.setBackgroundColor('#121212'); telegram.setBottomBarColor?.('#181818'); } catch {}
   telegram.onEvent('activated', resumeBackgroundPlayback);

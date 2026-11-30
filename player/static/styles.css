@@ -1222,3 +1222,8 @@ body.keyboard-open .search-field input.compact-search-input {
 .transfer-candidate img {width:48px;height:48px;object-fit:cover;flex:none;border-radius:4px;}
 .transfer-candidate>span {display:flex;flex-direction:column;gap:4px;min-width:0;}
 .transfer-status {line-height:1.55;overflow-wrap:anywhere;}
+
+/* Move only browsing content during edge-back; playback controls stay fixed. */
+#app {overflow-x:clip;}
+.page-back-dragging,.sheet-dragging {will-change:transform;user-select:none;-webkit-user-select:none;}
+.page-back-dragging {position:relative;box-shadow:-14px 0 28px #0003;}
