@@ -20,7 +20,7 @@ export class PlaylistTransfer {
   reset() {
     this.epoch = (this.epoch || 0) + 1; this.owner = this.getIdentity();
     this.playlists = []; this.rows = []; this.selected = 0; this.playlist = null;
-    this.busy = false; this.searching = false; this.stopRequested = false; this.message = ''; this.text = '';
+    this.busy = false; this.searching = false; this.stopRequested = false; this.message = ''; this.text = ''; this.url = ''; this.coverageAccepted = false;
   }
   valid(epoch = this.epoch) { return epoch === this.epoch && Boolean(this.owner) && this.owner === this.getIdentity(); }
   show() {
@@ -28,9 +28,10 @@ export class PlaylistTransfer {
     this.content = this.openContent(); this.render();
   }
   changed() { if (this.valid() && this.content && this.isVisible()) this.render(); }
+  coverageReady() { return !this.playlists[this.selected]?.source?.requires_acknowledgement || this.coverageAccepted; }
   choosePlaylist(index) {
     if (this.busy || this.searching) return;
-    this.selected = index; this.playlist = null;
+    this.selected = index; this.playlist = null; this.coverageAccepted = false;
     this.rows = (this.playlists[index]?.tracks || []).map(item => {
       const existing = existingTransferTrack(item, this.getTracks());
       const usable = existing && !existing.hidden && existing.supported !== false;
@@ -52,8 +53,19 @@ export class PlaylistTransfer {
     } catch (error) { if (this.valid(epoch)) this.message = error.message; }
     finally { if (this.valid(epoch)) { this.busy = false; this.changed(); } }
   }
+  async loadLink() {
+    if (!this.valid() || this.busy || this.searching) return;
+    const epoch = ++this.epoch;
+    this.busy = true; this.message = 'Открываем плейлист…'; this.changed();
+    try {
+      const data = await this.request('/api/transfer/link', { url: this.url.trim() });
+      if (!this.valid(epoch)) return;
+      this.playlists = data.playlists; this.busy = false; this.choosePlaylist(0);
+    } catch (error) { if (this.valid(epoch)) this.message = error.message; }
+    finally { if (this.valid(epoch)) { this.busy = false; this.changed(); } }
+  }
   async searchRow(row) {
-    if (!this.valid() || this.busy || row.saved || row.pending) return;
+    if (!this.valid() || !this.coverageReady() || this.busy || row.saved || row.pending) return;
     const epoch = this.epoch; row.pending = true; row.error = ''; row.message = 'Ищем версии…'; this.changed();
     try {
       if (row.query.trim().length < 2 || row.query.length > 150) throw new Error('Для поиска нужно от 2 до 150 символов.');
@@ -65,7 +77,7 @@ export class PlaylistTransfer {
     finally { if (this.valid(epoch)) { row.pending = false; this.changed(); } }
   }
   async searchAll() {
-    if (!this.valid() || this.busy || this.searching) return;
+    if (!this.valid() || !this.coverageReady() || this.busy || this.searching) return;
     const epoch = this.epoch; this.searching = true; this.stopRequested = false;
     for (const row of this.rows) {
       if (!this.valid(epoch) || this.stopRequested) break;
@@ -79,7 +91,7 @@ export class PlaylistTransfer {
     if (this.valid(epoch)) { this.searching = false; this.changed(); }
   }
   async run() {
-    if (!this.valid() || this.busy || this.searching) return;
+    if (!this.valid() || !this.coverageReady() || this.busy || this.searching) return;
     const epoch = this.epoch;
     const pending = this.rows.filter(row => row.selected && row.chosen && !row.saved);
     if (!pending.length) { this.message = 'Сначала выбери версии песен для переноса.'; this.changed(); return; }
@@ -143,31 +155,49 @@ export class PlaylistTransfer {
     const locked = this.busy || this.searching;
     const fragment = document.createDocumentFragment();
     fragment.append(el('p', 'Spotify · Яндекс Музыка · Apple Music · другие сервисы', 'transfer-sources'),
-      el('p', 'Загрузи список песен, проверь найденные версии и перенеси их в новый плейлист. Аудио найдём через поиск YouTube; версии могут отличаться от оригинала.', 'section-description'));
-    const help = el('details', '', 'transfer-help'); help.append(el('summary', 'Где взять список песен?'));
+      el('p', 'Вставь ссылку на открытый плейлист, проверь найденные версии и сохрани их здесь. Аудио найдём через поиск YouTube; версии могут отличаться от оригинала.', 'section-description'));
+    const help = el('details', '', 'transfer-help'); help.append(el('summary', 'Какие ссылки и файлы поддерживаются?'));
     help.append(el('p', 'Spotify: в настройках конфиденциальности запроси «Скачать данные» и выбери JSON с плейлистами или сохранёнными песнями.'),
       el('p', 'Apple Music на Mac: выбери плейлист → Файл → Медиатека → Экспортировать плейлист → TXT.'),
-      el('p', 'Яндекс Музыка и другие сервисы: используй экспортированный CSV/TXT или вставь список «Исполнитель — Песня», по одной песне в строке. Прямая ссылка и подключение аккаунта пока не поддерживаются.'),
+      el('p', 'Для ссылки открой общий доступ к плейлисту и скопируй его адрес в Spotify, Яндекс Музыке или Apple Music. Пароли и подключение аккаунта не нужны. Если сервис отдаёт только часть списка, покажем предупреждение перед переносом.'),
+      el('p', 'Для других сервисов или закрытых подборок используй CSV/TXT либо список «Исполнитель — Песня», по одной песне в строке.'),
       el('p', 'До 1 МБ; до 500 записей в плейлисте, 25 плейлистов и 1000 записей в одном файле. Список и выбор хранятся только до перезагрузки приложения.'));
     fragment.append(help);
     if (!this.playlists.length) {
+      const form = el('form', '', 'transfer-link');
+      const link = el('input'); link.type = 'url'; link.required = true; link.maxLength = 2048; link.inputMode = 'url'; link.enterKeyHint = 'go'; link.placeholder = 'Ссылка на плейлист'; link.setAttribute('aria-label', 'Ссылка на плейлист'); link.value = this.url; link.disabled = locked;
+      link.addEventListener('input', () => { this.url = link.value; });
+      const open = el('button', this.busy ? 'Открываем…' : 'Открыть плейлист', 'primary-button'); open.type = 'submit'; open.disabled = locked;
+      form.addEventListener('submit', event => { event.preventDefault(); this.loadLink(); }); form.append(link, open); fragment.append(form);
+      const fallback = el('details', '', 'transfer-help'); fallback.append(el('summary', 'Или загрузить файл / вставить список'));
       const label = el('label', 'Выбрать CSV, TXT или JSON', 'chip transfer-file');
       const file = document.createElement('input'); file.type = 'file'; file.accept = '.csv,.txt,.tsv,.json,text/plain,text/csv,application/json'; file.disabled = locked;
       file.setAttribute('aria-label', 'Файл со списком песен'); file.addEventListener('change', () => { const chosen = file.files?.[0]; if (chosen) this.load(chosen); }); label.append(file);
       const text = el('textarea'); text.rows = 5; text.placeholder = 'Исполнитель — Песня\nИсполнитель — Другая песня'; text.setAttribute('aria-label', 'Список песен'); text.value = this.text; text.maxLength = MAX_EXPORT_BYTES; text.disabled = locked;
       text.addEventListener('input', () => { this.text = text.value; });
       const read = button('Прочитать список', () => this.load(new File([this.text], 'Мой плейлист.txt', { type: 'text/plain' })), 'primary-button'); read.disabled = locked;
-      fragment.append(label, text, read);
+      fallback.append(label, text, read); fragment.append(fallback);
     } else {
       const source = this.playlists[this.selected];
-      const select = document.createElement('select'); select.setAttribute('aria-label', 'Плейлист из файла'); select.disabled = locked || Boolean(this.playlist);
+      const select = document.createElement('select'); select.setAttribute('aria-label', 'Плейлист для переноса'); select.disabled = locked || Boolean(this.playlist);
       this.playlists.forEach((item, index) => { const option = el('option', `${item.name} · ${item.tracks.length} песен`); option.value = String(index); option.selected = index === this.selected; select.append(option); });
       select.addEventListener('change', () => this.choosePlaylist(Number(select.value)));
       const selected = this.rows.filter(row => row.selected && row.chosen && !row.saved).length;
       fragment.append(select, el('p', `${source.source_count} записей · повторов: ${source.duplicates} · без названия/исполнителя: ${source.omitted}`, 'secondary'));
+      if (source.source) {
+        const coverage = source.source;
+        const summary = coverage.total_tracks === null ? `Доступно записей: ${coverage.loaded_tracks}. Полный размер плейлиста сервис не сообщил.` : `Получено ${coverage.loaded_tracks} из ${coverage.total_tracks} записей.`;
+        fragment.append(el('p', summary, 'secondary'));
+        if (coverage.requires_acknowledgement) {
+          fragment.append(el('p', 'Доступен неполный или неподтверждённый список. Остальные песни не будут добавлены автоматически.', 'transfer-warning'));
+          const label = el('label', '', 'transfer-choice'); const accept = el('input'); accept.type = 'checkbox'; accept.checked = this.coverageAccepted; accept.disabled = locked;
+          accept.setAttribute('aria-label', 'Перенести только доступную часть'); accept.addEventListener('change', () => { this.coverageAccepted = accept.checked; this.changed(); });
+          label.append(accept, el('span', 'Я согласен перенести только доступную часть')); fragment.append(label);
+        }
+      }
       const controls = el('div', '', 'transfer-controls');
-      const search = button('Найти версии', () => this.searchAll()); search.disabled = locked || !this.rows.some(row => !row.chosen && !row.candidates.length && !row.saved);
-      const run = button(`${this.playlist ? 'Продолжить перенос' : 'Перенести выбранные'} (${selected})`, () => this.run(), 'primary-button'); run.disabled = locked || !selected;
+      const search = button('Найти версии', () => this.searchAll()); search.disabled = locked || !this.coverageReady() || !this.rows.some(row => !row.chosen && !row.candidates.length && !row.saved);
+      const run = button(`${this.playlist ? 'Продолжить перенос' : 'Перенести выбранные'} (${selected})`, () => this.run(), 'primary-button'); run.disabled = locked || !this.coverageReady() || !selected;
       controls.append(search, run);
       if (locked) controls.append(button(this.busy ? 'Остановить после текущей' : 'Остановить поиск', () => { this.stopRequested = true; this.message = 'Остановимся после текущего запроса.'; this.changed(); }));
       else controls.append(button('Другой список', () => { this.reset(); this.changed(); }));
@@ -184,7 +214,7 @@ export class PlaylistTransfer {
         if (!row.saved) {
           const form = el('form', '', 'transfer-query'); const query = el('input'); query.type = 'search'; query.maxLength = 150; query.value = row.query; query.setAttribute('aria-label', `Найти версию: ${row.title}`); query.disabled = locked;
           query.addEventListener('input', () => { row.query = query.value; });
-          const find = el('button', row.pending ? 'Ищем…' : 'Найти'); find.type = 'submit'; find.className = 'chip'; find.disabled = locked || row.pending;
+          const find = el('button', row.pending ? 'Ищем…' : 'Найти'); find.type = 'submit'; find.className = 'chip'; find.disabled = locked || !this.coverageReady() || row.pending;
           form.addEventListener('submit', event => { event.preventDefault(); this.searchRow(row); }); form.append(query, find); article.append(form);
           const choices = el('div', '', 'transfer-candidates');
           for (const candidate of row.candidates) {

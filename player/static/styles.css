@@ -1210,7 +1210,10 @@ body.keyboard-open .search-field input.compact-search-input {
 .transfer-choice {display:flex;align-items:flex-start;gap:12px;min-height:44px;padding:8px 0;line-height:1.5;}
 .transfer-choice input {width:22px;height:22px;flex:none;accent-color:#1ed760;}
 .transfer-query {display:flex;gap:8px;margin:12px 0;}
-.transfer-query input {min-width:0;width:100%;box-sizing:border-box;background:#242424;color:#fff;border:1px solid #454545;border-radius:8px;padding:10px;font:inherit;font-size:16px;}
+.transfer-query input,.transfer-link input {min-width:0;width:100%;box-sizing:border-box;background:#242424;color:#fff;border:1px solid #454545;border-radius:8px;padding:10px;font:inherit;font-size:16px;}
+.transfer-link {display:flex;flex-direction:column;gap:12px;margin:12px 0 20px;}
+.transfer-link .primary-button {max-width:100%;white-space:normal;min-height:44px;}
+.transfer-warning {white-space:normal;overflow-wrap:anywhere;line-height:1.5;color:#f0ca7b;}
 .transfer-query button {flex:none;}
 .transfer-candidates {display:flex;flex-direction:column;gap:8px;}
 .transfer-candidate {display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:#242424;color:#fff;border:1px solid transparent;border-radius:8px;padding:10px;min-height:64px;}

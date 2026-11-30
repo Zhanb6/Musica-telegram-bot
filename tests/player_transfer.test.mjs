@@ -113,3 +113,40 @@ test('empty and oversized files are rejected before upload; valid preview has no
   assert.equal(calls.length, 1); assert.equal(calls[0][0], '/api/transfer/preview'); assert.equal(calls[0][2].formData, true);
   assert.equal(session.playlists[0].name, 'New list'); assert.equal(session.busy, false);
 });
+
+test('public playlist link opens metadata preview only without autoplay or persistence', async () => {
+  const { session, calls } = setup(async () => ({ playlists: [{ name: 'Public', tracks: rows, source: { complete: true, requires_acknowledgement: false } }] }));
+  session.url = ' https://open.spotify.com/playlist/4EJ9zrQWUEDPUjnuBf8LJd ';
+  await session.loadLink();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], '/api/transfer/link');
+  assert.equal(calls[0][1].url, session.url.trim());
+  assert.equal(session.playlists[0].name, 'Public');
+  assert.equal(session.rows[0].chosen, null);
+  assert.equal(session.busy, false);
+});
+
+test('partial or unknown source requires explicit consent before search or selected transfer', async () => {
+  const { session, calls } = setup(async path => path.startsWith('/api/search') ? { results: [candidate] } : assert.fail('No implicit transfer'));
+  session.playlists[0].source = { complete: false, requires_acknowledgement: true, total_tracks: 200, loaded_tracks: 100 };
+  session.rows[1].chosen = candidate; session.rows[1].selected = true;
+  await session.run(); await session.searchAll(); await session.searchRow(session.rows[0]);
+  assert.equal(calls.length, 0);
+  session.coverageAccepted = true;
+  await session.searchRow(session.rows[0]);
+  assert.equal(calls.length, 1);
+  session.choosePlaylist(0);
+  assert.equal(session.coverageAccepted, false);
+  assert.equal(session.coverageReady(), false);
+});
+
+test('link error unlocks retry and late old-owner preview cannot populate the new session', async () => {
+  const pending = deferred(); let failed = true;
+  const { session, owner } = setup(async () => { if (failed) throw new Error('Плейлист закрыт'); return pending.promise; });
+  session.url = 'https://music.yandex.ru/playlists/30074069-1756-72a5-99eb-5e6929914768';
+  await session.loadLink();
+  assert.equal(session.busy, false); assert.match(session.message, /закрыт/);
+  failed = false; const run = session.loadLink(); owner('99:2'); session.reset();
+  pending.resolve({ playlists: [{ name: 'Old owner', tracks: rows }] }); await run;
+  assert.deepEqual(session.playlists, []); assert.deepEqual(session.rows, []); assert.equal(session.coverageAccepted, false);
+});

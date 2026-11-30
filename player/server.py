@@ -18,6 +18,7 @@ from .media import MediaCache, TelegramMedia
 from .store import PlayerError, Store
 from .recognition import MAX_AUDIO_BYTES, RecognitionError, RecognitionService
 from .transfer import MAX_EXPORT_BYTES, parse_export, append_tracks
+from .playlist_links import PlaylistLinks
 
 
 COOKIE = "musica_session"
@@ -321,6 +322,12 @@ async def transfer_preview(request):
     return web.json_response(await asyncio.to_thread(parse_export, bytes(raw), filename))
 
 
+async def transfer_link(request):
+    data = await body(request)
+    result = await request.app[STATE]["playlist_links"].preview(request[SESSION]["user_id"], data.get("url"))
+    return web.json_response(result)
+
+
 async def catalog_search(request):
     results = await request.app[STATE]["catalog"].search(request[SESSION]["user_id"], request.query.get("q", ""))
     return web.json_response({"results": results})
@@ -346,7 +353,7 @@ async def health(request):
     return web.json_response({"status": "ok"})
 
 
-def create_app(config: Config, *, store=None, downloader=None, catalog=None, recognition=None):
+def create_app(config: Config, *, store=None, downloader=None, catalog=None, recognition=None, playlist_links=None):
     app = web.Application(middlewares=[protect], client_max_size=MAX_AUDIO_BYTES + 65536)
     app[STATE] = {"config": config, "store": store or Store(config.db_path), "recognition": recognition, "recognition_attempts": {}}
 
@@ -358,10 +365,12 @@ def create_app(config: Config, *, store=None, downloader=None, catalog=None, rec
                 from .catalog import CatalogService
                 service = CatalogService(config.db_path, config.token, store=application[STATE]["store"])
             application[STATE]["catalog"] = service
+            application[STATE]["playlist_links"] = playlist_links or PlaylistLinks()
             try:
                 yield
             finally:
                 await service.close()
+                await application[STATE]["playlist_links"].close()
                 if application[STATE]["recognition"] is not None:
                     await application[STATE]["recognition"].close()
 
@@ -385,6 +394,7 @@ def create_app(config: Config, *, store=None, downloader=None, catalog=None, rec
     app.router.add_post("/api/playlists/{playlist_id}", playlist_update)
     app.router.add_post("/api/playlists/{playlist_id}/{action:delete}", playlist_update)
     app.router.add_post("/api/transfer/preview", transfer_preview)
+    app.router.add_post("/api/transfer/link", transfer_link)
     app.router.add_post("/api/transfer/playlists/{playlist_id}/append", transfer_append)
     app.router.add_get("/api/search", catalog_search)
     app.router.add_post("/api/library/add", catalog_add)
