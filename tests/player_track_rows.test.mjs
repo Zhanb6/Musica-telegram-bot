@@ -93,7 +93,7 @@ test('playback projection keeps row contents intact and updates accessible state
   row.classList = { toggle() {} }; row.querySelector = () => play;
   const transport = new Node('button'); transport.replaceChildren = () => {};
   const state = { current: { id: 'one' }, audio: { paused: false, ended: false }, tracks: [{ id: 'one', title: 'Title', artist: 'Artist' }] };
-  const context = vm.createContext({ state, $: () => transport, document: { querySelectorAll: () => [row] }, icon() {}, updateTrackDetails() {}, renderCollectionPlayback() {}, renderContinue() {}, renderTrackFailure() {} });
+  const context = vm.createContext({ state, $: () => transport, document: { querySelectorAll: () => [row] }, icon() {}, updateTrackDetails() {}, renderCollectionPlayback() {}, renderContinue() {}, renderTrackFailure() {}, syncSystemMedia() {} });
   const projection = source.slice(source.indexOf('function renderPlaybackState('), source.indexOf('\nfunction renderProgress('));
   vm.runInContext(projection + '\nrenderPlaybackState();', context);
   assert.equal(play.children, content);

@@ -18,7 +18,7 @@ const telegram = window.Telegram?.WebApp;
 const BOT_LAUNCH_URL = 'https://t.me/Musica_Downloadbot?start=player';
 const state = {
   csrf: null, sessionGeneration: 0, sync: null, resume: null, localResume: null, resumeBucket: '', hasPlayedCurrent: false, mediaLastPosition: 0, trackErrors: new Map(), tracks: [], filtered: [], collectionTracks: [], tab: 'artists', period: '7d',
-  current: null, currentFromQueue: false, audio: null, reporter: null, detachAudio: null, generation: 0,
+  current: null, currentFromQueue: false, audio: null, reporter: null, detachAudio: null, generation: 0, allowAutoAdvance: false, finishPlayback: null,
   seeking: false, seekTarget: null, statsRequest: 0,
   userId: null, preferences: { queue: [], context: [], contextTrack: null, shuffle: false, repeat: 'off', sort: 'recent' },
   libraryChild: null, history: { items: [], cursor: null, loaded: false, pending: false, request: 0, error: '' }, mix: { ids: [], seed: '', pending: false, request: 0, error: '' }, queueDragCleanups: [], queueUndo: null, recognition: null, recognitionEpoch: 0, recognitionAbort: null, selectedArtist: null, artistListScrollY: 0, playlistListScrollY: 0, artistTopics: new Map(), preview: null, previewContext: [], previewFollowsCurrent: false, actionView: null, queueRevision: 0, favorites: new Set(), onlyFavorites: false, onlyHidden: false, hiddenReturnFilters: null, visibilityJobs: new Map(), playlists: [], selectedPlaylist: null, searchRequest: 0, searchQuery: '', searchResults: [], searchRecents: [], searchFlight: null, musicIntent: 0, addJobs: new Map(),
@@ -87,8 +87,10 @@ function notice(message) {
 function authFailed(message, title = 'Открой плеер через бота') {
   recordResume(true);
   state.sessionGeneration++; state.sync?.dispose(); cancelRecognition(); state.reporter?.abandon();
+  state.allowAutoAdvance = false; state.finishPlayback = null;
   state.audio?.pause();
   state.csrf = null;
+  syncSystemMedia();
   closeSheet($('track-details'), { immediate: true }); closeSheet($('action-dialog'), { immediate: true });
   $('app').hidden = true;
   $('now-playing').hidden = true;
@@ -148,7 +150,7 @@ function trackRow(track, queue = state.filtered, playlistId = null, preserveOrde
   copy.append(textElement('span', 'track-performer', track.performer || track.artist));
   if (track.supported === false) copy.append(textElement('span', 'unavailable-label', track.reason || 'Аудио пока недоступно'));
   const failure = state.trackErrors?.get(track.id);
-  if (failure) { copy.append(textElement('span', 'track-failure', failure.message), textElement('span', 'discovery-play-label track-retry-label', 'Повторить')); play.setAttribute('aria-label', `Повторить: ${track.title}. ${failure.message}`); }
+  if (failure) { row.dataset.failure = 'true'; copy.append(textElement('span', 'track-failure', failure.message), textElement('span', 'discovery-play-label track-retry-label', 'Повторить')); play.setAttribute('aria-label', `Повторить: ${track.title}. ${failure.message}`); }
   play.append(art, copy);
   let pointer = null;
   play.addEventListener('pointerdown', event => {
@@ -198,9 +200,11 @@ function renderLibrary() {
   const showingArtists = artistTab && state.selectedArtist === null;
   const visibleTracks = artistTab && state.selectedArtist !== null
     ? artistTracks.filter(track => track.artist === state.selectedArtist) : state.filtered;
-  const fragment = document.createDocumentFragment();
-  if (!showingArtists) for (const track of visibleTracks) fragment.append(trackRow(track, visibleTracks));
-  $('track-list').replaceChildren(fragment);
+  if (!showingArtists && (!state.libraryRows || state.libraryRows.length !== visibleTracks.length || visibleTracks.some((track, index) => track !== state.libraryRows[index]))) {
+    const fragment = document.createDocumentFragment();
+    for (const track of visibleTracks) fragment.append(trackRow(track, visibleTracks));
+    $('track-list').replaceChildren(fragment); state.libraryRows = [...visibleTracks];
+  }
   $('track-list').hidden = showingArtists;
   const cards = document.createDocumentFragment();
   if (showingArtists) for (const group of groups) {
@@ -312,6 +316,7 @@ function renderPlaybackState() {
   $('toggle-play').setAttribute('aria-label', playing ? 'Пауза' : 'Воспроизвести');
   for (const row of document.querySelectorAll('#track-list .track-row, #playlist-tracks .track-row, #action-content .track-row, #discover-results .track-row, #history-list .track-row, #mix-list .track-row')) {
     const current = row.dataset.trackId === state.current?.id;
+    if (!current && !row.classList.contains('current')) continue;
     row.classList.toggle('current', current);
     const button = row.querySelector('.track-action');
     if (button && !button.disabled) {
@@ -324,7 +329,7 @@ function renderPlaybackState() {
     }
   }
   updateTrackDetails();
-  renderCollectionPlayback(); renderContinue(); renderTrackFailure();
+  renderCollectionPlayback(); renderContinue(); if (!state.preview) renderTrackFailure(); syncSystemMedia();
 }
 
 function renderProgress() {
@@ -362,10 +367,8 @@ function retireAudio() {
   state.reporter?.sample(state.audio.currentTime, state.audio.playbackRate);
   state.reporter?.close(state.audio.currentTime);
   state.detachAudio?.();
-  state.audio.pause();
-  state.audio.removeAttribute('src');
-  state.audio.load();
-  state.audio.remove();
+  state.finishPlayback = null;
+  // Keep the user-activated element attached; replacing it loses WebKit's per-element playback grant.
 }
 
 function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0) {
@@ -380,19 +383,19 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
   state.currentFromQueue = fromQueue;
   if (!fromQueue) state.preferences.contextTrack = track.id;
   savePreferences();
-  refreshQueueView();
   state.seeking = false; state.seekTarget = null;
-  const audio = document.createElement('audio');
+  const audio = state.audio || document.createElement('audio');
+  const attached = audio === state.audio;
   audio.preload = 'metadata';
   audio.setAttribute('playsinline', '');
   audio.setAttribute('x-webkit-airplay', 'allow');
   audio.src = `/api/media/${encodeURIComponent(track.id)}`;
-  state.audio = audio;
-  $('audio-slot').append(audio);
+  state.audio = audio; state.allowAutoAdvance = false;
+  if (!attached) $('audio-slot').append(audio);
   const reporter = new PlaybackReporter(track.id, scopedTransport(transport, reportSession), {
     onInactive: () => {
       if (!currentReport()) return;
-      audio.pause();
+      state.allowAutoAdvance = false; audio.pause();
       setPlayerStatus('Пауза');
       notice('Воспроизведение открыто в другом окне. Нажми на песню заново, чтобы слушать здесь.');
     },
@@ -411,7 +414,8 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
   };
   state.detachAudio = () => listeners.forEach(([event, listener]) => audio.removeEventListener(event, listener));
   listen('playing', () => {
-    state.hasPlayedCurrent = true; state.trackErrors.delete(track.id); recordResume(true, false, true);
+    if (audio.paused || audio.ended || audio.readyState < 3) return;
+    state.allowAutoAdvance = true; state.hasPlayedCurrent = true; state.trackErrors.delete(track.id); recordResume(true, false, true);
     for (const job of state.addJobs.values()) if (job.trackId === track.id) job.blocked = false;
     reporter.playing(audio.currentTime);
     setPlayerStatus('Играет');
@@ -419,10 +423,13 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
   });
   listen('timeupdate', () => { state.mediaLastPosition = audio.currentTime; reporter.sample(audio.currentTime, audio.playbackRate); renderProgress(); recordResume(); });
   listen('loadedmetadata', () => {
+    if (audio.readyState < 1) return;
     if (startPosition > 0) { audio.currentTime = Number.isFinite(audio.duration) ? Math.min(startPosition, Math.max(0, audio.duration - .1)) : startPosition; startPosition = 0; }
     state.mediaLastPosition = audio.currentTime; renderProgress(); measurePlayer();
   });
   listen('pause', () => {
+    if (!audio.paused) return;
+    if (!audio.ended) state.allowAutoAdvance = false;
     reporter.sample(audio.currentTime, audio.playbackRate);
     reporter.transition('pause', audio.currentTime);
     recordResume(true, audio.ended);
@@ -448,21 +455,29 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
     setPlayerStatus(audio.paused ? 'Пауза' : 'Играет');
     renderProgress();
   });
-  listen('ended', () => {
+  let finished = false;
+  state.finishPlayback = () => {
+    if (!currentReport() || finished || !audio.ended || !state.hasPlayedCurrent || !state.allowAutoAdvance) return;
+    finished = true; state.allowAutoAdvance = false;
     reporter.sample(audio.currentTime, audio.playbackRate);
     reporter.transition('ended', audio.currentTime);
     recordResume(true, true); setPlayerStatus('Конец песни'); renderProgress();
     stepTrack(1, true);
-  });
+  };
+  listen('ended', state.finishPlayback);
   listen('error', () => {
+    if (!audio.error) return;
+    state.allowAutoAdvance = false;
     reporter.transition('buffering', audio.currentTime);
     failTrack(track, audio.error);
     renderPlaybackState();
   });
+  // Start the native media pipeline synchronously, before library/queue paint work.
+  const starting = audio.play();
+  refreshQueueView();
   $('player-title').textContent = track.title;
   $('player-artist').textContent = track.performer || track.artist;
   $('show-track-details').setAttribute('aria-label', `Название и исполнитель целиком: ${track.title} — ${track.performer || track.artist}`);
-  updateTrackDetails();
   decorateTrackArt($('player-art'), track);
   $('now-playing').hidden = false;
   $('notice').hidden = true;
@@ -474,7 +489,7 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
   renderProgress();
   measurePlayer();
   // Keep play() in the original user gesture for iOS webviews.
-  audio.play().catch(error => {
+  starting.catch(error => {
     if (!currentReport() || error.name === 'AbortError') return;
     failTrack(track, error);
     setPlayerStatus('Нажми воспроизведение');
@@ -488,9 +503,10 @@ function togglePlay() {
   noteMusicSelection();
   if (!state.audio || !state.current) return;
   if (state.audio.paused || state.audio.ended) {
+    if (state.audio.ended) { playTrack(state.current, state.currentFromQueue); return; }
     if (state.reporter?.disabled || state.audio.error) { retryTrack(state.current); return; }
     state.audio.play().catch(() => notice('Нажми воспроизведение ещё раз.'));
-  } else state.audio.pause();
+  } else { state.allowAutoAdvance = false; state.audio.pause(); }
 }
 
 function openFullPlayer(track, context = state.filtered) {
@@ -543,6 +559,44 @@ function renderFullProgress() {
   $('full-seek').setAttribute('aria-valuetext', `${clock(preview.position)} из ${clock(preview.duration)}`);
   const status = preview.isCurrent ? $('player-status').textContent : state.preview.supported === false ? state.preview.reason || 'Аудио недоступно' : 'Нажми ▶, чтобы начать';
   $('full-status').textContent = ['Играет', 'Пауза'].includes(status) ? '' : status;
+}
+
+function resumeBackgroundPlayback() {
+  if (!state.csrf) return;
+  // Some WebKit hosts defer ended delivery until reactivation. Never restart a paused or blocked song.
+  state.finishPlayback?.();
+  syncSystemMedia();
+}
+
+function syncSystemMedia() {
+  const session = globalThis.navigator?.mediaSession;
+  if (!session) return;
+  const track = state.csrf && state.audio && state.current;
+  try {
+    if (!track) { session.metadata = null; session.playbackState = 'none'; session.setPositionState?.(); return; }
+    const Metadata = globalThis.MediaMetadata;
+    if (Metadata && (session.metadata?.title !== track.title || session.metadata?.artist !== (track.performer || track.artist || ''))) session.metadata = new Metadata({ title: track.title, artist: track.performer || track.artist || '' });
+    session.playbackState = state.hasPlayedCurrent && !state.audio.paused && !state.audio.ended ? 'playing' : 'paused';
+    if (Number.isFinite(state.audio.duration) && state.audio.duration > 0) session.setPositionState?.({ duration: state.audio.duration, playbackRate: state.audio.playbackRate || 1, position: Math.max(0, Math.min(state.audio.duration, state.audio.currentTime || 0)) });
+  } catch {}
+}
+
+function bindSystemMediaControls() {
+  const session = globalThis.navigator?.mediaSession;
+  if (!session?.setActionHandler) return;
+  const usable = () => state.csrf && state.current && state.audio;
+  const handlers = {
+    play: () => { if (usable() && state.audio.paused) togglePlay(); },
+    pause: () => { if (!usable()) return; noteMusicSelection(); state.allowAutoAdvance = false; state.audio.pause(); },
+    nexttrack: () => { if (usable()) stepTrack(1); },
+    previoustrack: () => { if (usable()) stepTrack(-1); },
+    seekto: details => {
+      if (!usable() || !Number.isFinite(details.seekTime) || !Number.isFinite(state.audio.duration)) return;
+      noteMusicSelection(); state.reporter?.transition('seek', state.audio.currentTime);
+      state.audio.currentTime = Math.max(0, Math.min(state.audio.duration, details.seekTime));
+    },
+  };
+  for (const [name, handler] of Object.entries(handlers)) { try { session.setActionHandler(name, handler); } catch {} }
 }
 
 function stepTrack(direction, automatic = false) {
@@ -713,7 +767,7 @@ function resetOwnerPresentation() {
 
 async function initialize() {
   recordResume(true);
-  state.sync?.dispose(); cancelRecognition(); state.reporter?.abandon(); state.audio?.pause();
+  state.sync?.dispose(); cancelRecognition(); state.reporter?.abandon(); state.allowAutoAdvance = false; state.finishPlayback = null; state.audio?.pause();
   const authentication = ++state.sessionGeneration;
   if (!telegram?.initData) {
     const insideTelegram = telegram?.platform && telegram.platform !== 'unknown';
@@ -842,8 +896,10 @@ function continueListening() {
 function renderTrackFailure() {
   for (const row of document.querySelectorAll('.track-row')) {
     const failure = state.trackErrors.get(row.dataset.trackId);
+    if (!failure && !row.dataset.failure) continue;
     let reason = row.querySelector('.track-failure'), retry = row.querySelector('.track-retry-label');
-    if (!failure) { reason?.remove(); retry?.remove(); continue; }
+    if (!failure) { reason?.remove(); retry?.remove(); delete row.dataset.failure; continue; }
+    row.dataset.failure = 'true';
     const copy = row.querySelector('.track-copy');
     if (!reason) { reason = textElement('span', 'track-failure', ''); copy?.append(reason); }
     reason.textContent = failure.message;
@@ -1656,7 +1712,7 @@ document.addEventListener('visibilitychange', () => {
     recordResume(true); cancelRecognition(); cleanupQueueDrag();
     if (state.actionView === 'recognition') closeSheet($('action-dialog'), { immediate: true });
   }
-  else if (state.csrf) state.sync?.refresh();
+  else if (state.csrf) { state.sync?.refresh(); resumeBackgroundPlayback(); }
 });
 $('hidden-filter').addEventListener('click', () => {
   if (state.onlyHidden) { goBack(); return; }
@@ -1791,11 +1847,13 @@ window.addEventListener('pagehide', () => {
   transport.keepalive = true;
   if (state.audio) {
     state.reporter?.sample(state.audio.currentTime, state.audio.playbackRate);
-    state.reporter?.transition('pause', state.audio.currentTime);
+    if (state.audio.paused || state.audio.ended) state.reporter?.transition('pause', state.audio.currentTime);
+    else state.reporter?.progress();
   }
 });
 window.addEventListener('pageshow', () => {
   if (state.csrf) state.sync?.refresh();
+  resumeBackgroundPlayback();
   transport.keepalive = false;
   if (state.audio && !state.audio.paused && state.audio.readyState >= 3) state.reporter?.playing(state.audio.currentTime);
 });
@@ -1824,10 +1882,12 @@ if (telegram) {
   telegram.enableVerticalSwipes?.();
   if (telegram.isVersionAtLeast?.('8.0') && telegram.requestFullscreen) { try { telegram.requestFullscreen(); } catch {} }
   try { telegram.setHeaderColor('#121212'); telegram.setBackgroundColor('#121212'); telegram.setBottomBarColor?.('#181818'); } catch {}
+  telegram.onEvent('activated', resumeBackgroundPlayback);
   telegram.onEvent('contentSafeAreaChanged', updateTelegramInsets);
   telegram.onEvent('safeAreaChanged', updateTelegramInsets);
   telegram.onEvent('fullscreenChanged', updateTelegramInsets);
   telegram.onEvent('viewportChanged', updateKeyboardLayout);
   updateTelegramInsets();
 }
+bindSystemMediaControls();
 initialize();
