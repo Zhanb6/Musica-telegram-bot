@@ -1,6 +1,7 @@
 """Bounded private-library search and imports; downloads run in child processes."""
 
 import asyncio
+import fcntl
 import json
 import logging
 import os
@@ -27,6 +28,7 @@ from .store import PlayerError, Store
 
 MAX_DURATION = 1200
 MAX_USER_JOBS = 20
+EXTRACT_LOCK = Path(tempfile.gettempdir()) / "musica-extract.lock"
 LOG = logging.getLogger(__name__)
 
 
@@ -407,8 +409,13 @@ def worker(mode, payload):
         if (preview.get("is_live") or preview.get("live_status") in {"is_live", "is_upcoming"}
                 or not isinstance(duration, (float, int)) or not 0 < duration <= MAX_DURATION):
             raise UnsupportedTrack("Unsupported duration")
+        fcntl.flock(lock, fcntl.LOCK_UN)
 
-    path, artist, title, cover = bot.download_media(url, "mp3", directory, "fast" if payload.get("fast") else "128", check)
+    # Extraction runs deno, about 300 MB: two at once do not fit in the container's memory.
+    with EXTRACT_LOCK.open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        path, artist, title, cover = bot.download_media(
+            url, "mp3", directory, "fast" if payload.get("fast") else "128", check)
     if path.stat().st_size > MAX_MEDIA_BYTES:
         raise UnsupportedTrack("Unsupported size")
     return {"file": path.name, "artist": artist, "title": title, "cover": cover.name if cover else None}

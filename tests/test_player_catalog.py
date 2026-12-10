@@ -1,4 +1,5 @@
 import asyncio
+import fcntl
 import json
 import os
 import signal
@@ -12,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import bot
-from player.catalog import CatalogService, ProcessProvider, TelegramUploader, UnsupportedTrack, normalized_url, worker
+from player.catalog import EXTRACT_LOCK, CatalogService, ProcessProvider, TelegramUploader, UnsupportedTrack, normalized_url, worker
 from player.media import MAX_MEDIA_BYTES
 from player.store import PlayerError, Store
 
@@ -371,13 +372,23 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(created[0].returncode, -signal.SIGKILL)
 
     async def test_worker_download_extracts_once_and_rejects_long_or_live_sources(self):
+        def locked():
+            with EXTRACT_LOCK.open('w') as other:
+                try:
+                    fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+            return False
+
         def downloader(info, calls):
             def process(preview, download):
+                self.assertFalse(locked())
                 calls.append('download')
                 (Path(directory) / 'song.mp3').write_bytes(b'audio')
                 return preview
 
             def extract(url, download):
+                self.assertTrue(locked())
                 calls.append('extract')
                 return info
 
@@ -403,6 +414,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                     with patch('player.catalog.bot.YoutubeDL', downloader({**base, **bad}, calls)), self.assertRaises(UnsupportedTrack):
                         worker('download', {'url': URL, 'directory': directory})
                     self.assertEqual(calls, ['extract'])
+                    self.assertFalse(locked())
 
     async def test_search_prepares_one_worker_that_the_next_download_reuses(self):
         code = "import sys,json; print(json.dumps({'file': 'a.mp3', 'title': json.load(sys.stdin)['url']}))"

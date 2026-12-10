@@ -35,7 +35,7 @@ services:
     command: ["python", "-m", "player.server"]
     restart: unless-stopped
     init: true
-    cpus: 0.75
+    cpus: 2.0
     mem_limit: 768m
     memswap_limit: 768m
     pids_limit: 64
