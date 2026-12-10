@@ -51,8 +51,8 @@ class SampledTelemetryTests(unittest.TestCase):
         self.assertEqual(self.send(2, 'progress', 15, listened_seconds=5, sampled_seconds=5)['credited_seconds'], 2)
         self.assertEqual(self.store.stats(42, 'all')['total_seconds'], 62)
 
-    def test_queued_offline_intervals_share_clock_budget_and_original_utc_days(self):
-        self.clock.now = datetime(2026, 11, 29, 23, 59, 40, tzinfo=timezone.utc).timestamp()
+    def test_queued_offline_intervals_share_clock_budget_and_original_local_days(self):
+        self.clock.now = datetime(2026, 11, 29, 18, 59, 40, tzinfo=timezone.utc).timestamp()
         self.send(2, 'playing', 0)
         self.clock.advance(90)  # Both samples reach the server after midnight.
         first = self.send(3, 'progress', 30, listened_seconds=30, sampled_seconds=30)

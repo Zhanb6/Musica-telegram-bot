@@ -169,7 +169,7 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
         query.message.message_id = job.get("status_message_id", 99)
         query.message.message_thread_id = job.get("thread_id")
         index = None
-        if parts[2] in {"one", "toggle"}:
+        if parts[2] in {"one", "again", "toggle"}:
             index = int(parts[3])
         elif parts[2].isdigit():
             index = int(parts[2])
@@ -782,6 +782,80 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(bot, "download_media", side_effect=self.download_song):
             await bot.deliver_media(FakeQuery(), self.context, [url], "mp3", 7, 88)
             await bot.deliver_media(FakeQuery(), self.context, [url], "mp3", 7, 88)
+        self.assertEqual(len(self.fake_bot.sent), 1)
+
+    async def test_deleted_song_can_be_downloaded_again_by_link(self):
+        saved = "https://www.youtube.com/watch?v=video000001"
+        other_video = "https://www.youtube.com/watch?v=video000002"
+        bot.record_sent_track(7, saved, "Artist", "Song", self.db, file_id="old", message_id=700)
+        with closing(bot.history_connection()) as connection, connection:
+            connection.execute("INSERT INTO favorite_copies (chat_id,source_message_id,favorite_message_id) VALUES (7,700,800)")
+
+        def download(url, media_type, directory, quality):
+            path = directory / "song.mp3"
+            path.write_bytes(b"audio")
+            return path, "Artist", "Song (Official Video)", None
+
+        job_id = "0123456789ab"
+        with patch.object(bot, "download_media", side_effect=download):
+            query = FakeQuery()
+            await bot.deliver_media(query, self.context, [other_video], "mp3", 7, 88, job_id=job_id)
+            self.assertEqual(self.fake_bot.sent, [])
+            self.assertEqual(self.fake_bot.deleted, [])
+            self.assertEqual(query.edits[-1][1].inline_keyboard[0][0].callback_data, f"repeat:{job_id}:run")
+
+            stranger = FakeQuery(f"repeat:{job_id}:run")
+            stranger.from_user.id = 43
+            await bot.repeat_download(SimpleNamespace(callback_query=stranger), self.context)
+            self.assertIn("чужая", stranger.answers[-1][0][0])
+
+            for _ in range(2):  # A double tap sends the song once.
+                press = FakeQuery(f"repeat:{job_id}:run")
+                await bot.repeat_download(SimpleNamespace(callback_query=press), self.context)
+            await asyncio.gather(*self.context.application.tasks)
+        self.assertEqual(len(self.fake_bot.sent), 1)
+        with closing(bot.history_connection()) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT video_id, audio_file_id, message_id FROM sent_tracks"
+            ).fetchall(), [("video000001", "file-1", 101)])
+            self.assertEqual(connection.execute("SELECT source_message_id FROM favorite_copies").fetchone()[0], 101)
+
+    async def test_repeat_as_video_keeps_saved_mp3_message(self):
+        url = "https://www.youtube.com/watch?v=video000001"
+        bot.record_sent_track(7, url, "Artist", "video000001", self.db, file_id="mp3", message_id=700)
+        self.fake_bot.send_video = AsyncMock(
+            return_value=SimpleNamespace(message_id=900, video=SimpleNamespace(file_id="mp4")))
+        with patch.object(bot, "download_media", side_effect=self.download_song):
+            await bot.deliver_media(FakeQuery(), self.context, [url], "mp4", 7, 88, force=True)
+        with closing(bot.history_connection()) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT audio_file_id, video_file_id, message_id FROM sent_tracks"
+            ).fetchall(), [("mp3", "mp4", 700)])
+
+    async def test_repeat_close_removes_messages(self):
+        job_id = "0123456789ab"
+        self.context.application.bot_data["repeat_batches"] = {job_id: {
+            "user_id": 42, "chat_id": 7, "source_message_id": 88}}
+        await bot.repeat_download(SimpleNamespace(callback_query=FakeQuery(f"repeat:{job_id}:close")), self.context)
+        self.assertEqual(self.fake_bot.deleted, [88, 99])
+
+    async def test_saved_search_card_downloads_again_with_chosen_format(self):
+        url = "https://www.youtube.com/watch?v=video000001"
+        bot.record_sent_track(7, url, "Artist", "video000001", self.db, file_id="old", message_id=700)
+        self.context.args = ["Artist"]
+        with patch.object(bot, "search_youtube", return_value=[(url, "Artist - video000001", "", 180)]):
+            await bot.findout_command(self.navigation_update("/findout Artist"), self.context)
+        data = self.fake_bot.messages[0]["reply_markup"].inline_keyboard[1][0].callback_data
+        self.assertRegex(data, r"^find:[a-f0-9]{12}:again:0$")
+        card = self.result_query(data)
+        await bot.findout_action(SimpleNamespace(callback_query=card), self.context)
+        child = card.edits[-1][1].inline_keyboard[0][0].callback_data.split(":")[1]
+        with patch.object(bot, "download_media", side_effect=self.download_song):
+            for data in (f"mp3:{child}", f"quality:{child}:mp3:192"):
+                query = FakeQuery(data)
+                query.message.message_id = card.message.message_id
+                await bot.send_media(SimpleNamespace(callback_query=query), self.context)
+            await asyncio.gather(*self.context.application.tasks)
         self.assertEqual(len(self.fake_bot.sent), 1)
 
     async def test_retry_only_failed_url(self):
@@ -2177,7 +2251,7 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertTrue(timer.cancelled())
         await asyncio.gather(*self.context.application.tasks)
-        self.assertIn(99, self.fake_bot.deleted)
+        self.assertEqual(choose.edits[-1][1].inline_keyboard[0][0].callback_data, f"repeat:{job_id}:run")
         self.assertNotIn(job_id, self.context.application.bot_data["active_batches"])
 
     async def test_old_format_panel_is_removed_after_restart_but_active_download_is_kept(self):

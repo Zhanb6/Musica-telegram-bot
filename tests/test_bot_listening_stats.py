@@ -2,13 +2,13 @@ import json
 import tempfile
 import unittest
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import bot
-from player.store import Store
+from player.store import LOCAL_TZ, Store
 from telegram import Bot, Update
 from telegram.error import BadRequest
 from telegram.request import BaseRequest
@@ -21,7 +21,7 @@ class ListeningStatsTests(unittest.IsolatedAsyncioTestCase):
         self.db = Path(self.temporary.name) / "history.sqlite3"
         self.store = Store(self.db)
         self.context = SimpleNamespace(application=SimpleNamespace(bot_data={"history_db_path": self.db}))
-        self.today = datetime.now(timezone.utc).date()
+        self.today = datetime.now(LOCAL_TZ).date()
 
     def credit(self, user=42, identity="abcdefghijk", artist="Artist", title="Song", seconds=65, ago=0):
         with closing(self.store.connect()) as db, db:
@@ -54,7 +54,7 @@ class ListeningStatsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.stats(42, "all"), before)
         update.effective_message.delete.assert_awaited_once()
 
-    async def test_period_buttons_change_report_using_persisted_utc_days(self):
+    async def test_period_buttons_change_report_using_persisted_days(self):
         self.credit(seconds=60)
         self.credit(identity="lmnopqrstuv", title="Older", seconds=120, ago=10)
         self.credit(identity="zyxwvutsrqp", title="Oldest", seconds=180, ago=50)

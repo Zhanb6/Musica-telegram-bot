@@ -228,7 +228,9 @@ def track_card(job_id: str, job: dict, index: int, *, mix: bool = False):
     rows = [[InlineKeyboardButton(
         "✅ Уже есть в чате" if saved else "⬇️ Скачать", callback_data=f"{prefix}one:{index}",
     )]]
-    if not saved:
+    if saved:
+        rows.append([InlineKeyboardButton("Скачать заново", callback_data=f"{prefix}again:{index}")])
+    else:
         rows.append([InlineKeyboardButton(
             "☑️ Выбрана" if index in job["selected"] else "⬜ Выбрать для пачки",
             callback_data=f"{prefix}toggle:{index}" if mix else f"{prefix}{index}",
@@ -352,13 +354,15 @@ async def update_track_controls(
         await query.answer("Выбор сохранён в карточке, но счётчик пока не обновился.", show_alert=True)
 
 
-async def download_track_card(context, query, job_id: str, job: dict, index: int, *, mix: bool = False) -> None:
+async def download_track_card(
+    context, query, job_id: str, job: dict, index: int, *, mix: bool = False, force: bool = False,
+) -> None:
     if job.get("card_ids", {}).get(index) != query.message.message_id:
         await query.answer("Карточка устарела. Откройте список снова.", show_alert=True)
         return
     chat_id = job.get("chat_id", job.get("source_chat_id"))
     url, _, key = job["entries"][index][:3]
-    if already_sent(chat_id, url, key):
+    if not force and already_sent(chat_id, url, key):
         await query.answer("Эта песня уже есть в чате.", show_alert=True)
         return
     child_id = uuid4().hex[:12]
@@ -373,7 +377,7 @@ async def download_track_card(context, query, job_id: str, job: dict, index: int
         return
     context.user_data.setdefault("jobs", {})[child_id] = (
         [url], chat_id, job["source_message_id"], job.get("user_id", query.from_user.id),
-        {url: key}, job.get("thread_id"),
+        {url: key}, job.get("thread_id"), force,
     )
     context.user_data.setdefault("findout_format_timers", {})[child_id] = {
         "chat_id": chat_id, "thread_id": job.get("thread_id"), "message_id": query.message.message_id,
@@ -719,6 +723,22 @@ def already_sent(chat_id: int, url: str, key: str = "", media_type: str | None =
     video_ids, song_keys = sent_tracks(chat_id, ignore_video_only=media_type == "mp3")
     video_id = parse_qs(urlsplit(url).query)["v"][0]
     return video_id in video_ids or bool(key and key in song_keys)
+
+
+def saved_track(chat_id: int, url: str, key: str) -> tuple[str, int | None, str | None] | None:
+    """Find the stored video ID, message and MP3 of this exact video or of the same song."""
+    video_id = parse_qs(urlsplit(url).query)["v"][0]
+    with closing(history_connection()) as connection:
+        rows = connection.execute(
+            "SELECT video_id, message_id, audio_file_id, song_key, artist, title FROM sent_tracks "
+            "WHERE chat_id = ? ORDER BY (video_id = ?) DESC, (audio_file_id IS NOT NULL) DESC, sent_at DESC",
+            (chat_id, video_id),
+        ).fetchall()
+    for row in rows:
+        saved_key = song_key(row[4], row[5]) if row[4] and row[5] else ""
+        if row[0] == video_id or (key and key in {row[3], saved_key}):
+            return row[:3]
+    return None
 
 
 def record_sent_key(
@@ -2808,8 +2828,8 @@ async def select_playlist_impl(update: Update, context: ContextTypes.DEFAULT_TYP
             or job.get("thread_id") != getattr(query.message, "message_thread_id", None)):
         await query.answer("Откройте свой список в прежней теме.", show_alert=True)
         return
-    if action == "one":
-        await download_track_card(context, query, job_id, job, int(value), mix=True)
+    if action in {"one", "again"}:
+        await download_track_card(context, query, job_id, job, int(value), mix=True, force=action == "again")
         return
     if (action != "toggle" and job.get("status_message_id") is not None
             and job["status_message_id"] != query.message.message_id):
@@ -3167,6 +3187,7 @@ async def send_media_impl(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     queue_delivery(
         update, query, context, urls, media_type, source_chat_id, source_message_id,
         job[4] if len(job) > 4 else None, job_id=job_id, quality=quality,
+        force=len(job) > 6 and job[6],
     )
 
 
@@ -3180,6 +3201,13 @@ def retry_markup(job_id: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[
         InlineKeyboardButton("🔁 Повторить неудачные", callback_data=f"retry:{job_id}:run"),
         InlineKeyboardButton("🗑 Убрать", callback_data=f"retry:{job_id}:close"),
+    ]])
+
+
+def repeat_markup(job_id: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("Скачать заново", callback_data=f"repeat:{job_id}:run"),
+        InlineKeyboardButton("✖️ Закрыть", callback_data=f"repeat:{job_id}:close"),
     ]])
 
 
@@ -3231,6 +3259,33 @@ async def retry_download(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
+async def repeat_download(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    _, job_id, action = query.data.split(":", 2)
+    repeats = context.application.bot_data.setdefault("repeat_batches", {})
+    job = repeats.get(job_id)
+    if job is None:
+        await query.answer("Кнопка устарела. Отправьте запрос снова.", show_alert=True)
+        if query.message.chat.type == "private":
+            try:
+                await context.bot.delete_message(chat_id=query.message.chat_id, message_id=query.message.message_id)
+            except TelegramError:
+                pass
+        return
+    if job["user_id"] != query.from_user.id or job["chat_id"] != query.message.chat_id:
+        await query.answer("Это чужая загрузка.", show_alert=True)
+        return
+    del repeats[job_id]
+    await query.answer()
+    if action == "close":
+        await delete_batch_messages(context, job["chat_id"], job["source_message_id"], query.message.message_id)
+        return
+    queue_delivery(
+        update, query, context, job["urls"], job["media_type"], job["chat_id"], job["source_message_id"],
+        job["known_keys"], job_id=job_id, quality=job["quality"], force=True,
+    )
+
+
 @asynccontextmanager
 async def delivery_guard(chat_id: int, db_path: Path = HISTORY_DB):
     """Serialize final send/record across bot and Mini App worker processes."""
@@ -3259,7 +3314,7 @@ async def delivery_guard(chat_id: int, db_path: Path = HISTORY_DB):
 
 def queue_delivery(
     update, query, context, urls, media_type, source_chat_id, source_message_id,
-    known_keys=None, *, job_id=None, quality=None,
+    known_keys=None, *, job_id=None, quality=None, force=False,
 ) -> None:
     """Release the update handler while long downloads wait for a worker slot."""
     job_id = job_id or uuid4().hex[:12]
@@ -3268,7 +3323,7 @@ def queue_delivery(
     active[job_id] = state
     work = deliver_media(
         query, context, urls, media_type, source_chat_id, source_message_id,
-        known_keys, job_id=job_id, quality=quality, state=state,
+        known_keys, job_id=job_id, quality=quality, state=state, force=force,
     )
     try:
         context.application.create_task(work, update=update)
@@ -3280,7 +3335,7 @@ def queue_delivery(
 
 async def deliver_media(
     query, context, urls, media_type, source_chat_id, source_message_id,
-    known_keys=None, *, job_id=None, quality=None, state=None,
+    known_keys=None, *, job_id=None, quality=None, state=None, force=False,
 ) -> None:
     job_id = job_id or uuid4().hex[:12]
     quality = quality or DEFAULT_QUALITY[media_type]
@@ -3292,7 +3347,7 @@ async def deliver_media(
     success = 0
     failed_urls = []
     failed_numbers = []
-    skipped = 0
+    skipped_urls = []
 
     async def update_status(text, markup) -> bool:
         """A failed status edit must not interrupt the batch."""
@@ -3318,8 +3373,8 @@ async def deliver_media(
                 cancel_markup(job_id),
             )
             try:
-                if already_sent(source_chat_id, url, known_keys.get(url, ""), media_type):
-                    skipped += 1
+                if not force and already_sent(source_chat_id, url, known_keys.get(url, ""), media_type):
+                    skipped_urls.append(url)
                     continue
                 download_slots = context.application.bot_data.setdefault(
                     "download_slots", asyncio.Semaphore(2)
@@ -3342,15 +3397,19 @@ async def deliver_media(
                     ):
                         if state["cancelled"]:
                             break
-                        if already_sent(source_chat_id, url, song_key(artist, title), media_type):
-                            skipped += 1
+                        key = song_key(artist, title)
+                        if not force and already_sent(source_chat_id, url, key, media_type):
+                            skipped_urls.append(url)
                             continue
+                        previous = saved_track(source_chat_id, url, key) if force else None
                         filename = display_filename(artist, title, media_type)
                         thread = None
                         misc_thread = None
                         if use_topics:
                             group_artist = assigned_artist(source_chat_id, artist or "Без исполнителя", title)
                             count = artist_track_count(source_chat_id, group_artist)
+                            if previous:
+                                count = max(0, count - 1)
                         for attempt in range(2):
                             if use_topics:
                                 if count + 1 >= ARTIST_TOPIC_THRESHOLD:
@@ -3382,11 +3441,23 @@ async def deliver_media(
                                 forget_topic(source_chat_id, thread)
                         try:
                             sent_file = getattr(sent_message, "audio" if media_type == "mp3" else "video", None)
+                            # A repeat keeps the saved identity, so playlists and favorites stay attached.
+                            # A video repeat must not displace the message holding the MP3.
+                            keep_message = bool(previous and previous[2] and media_type == "mp4")
                             record_sent_track(
-                                source_chat_id, url, artist, title,
+                                source_chat_id,
+                                f"https://www.youtube.com/watch?v={previous[0]}" if previous else url, artist, title,
                                 file_id=getattr(sent_file, "file_id", None), media_type=media_type,
-                                message_id=sent_message.message_id, message_thread_id=thread,
+                                message_id=None if keep_message else sent_message.message_id,
+                                message_thread_id=None if keep_message else thread,
                             )
+                            if previous and previous[1] and not keep_message:
+                                with closing(history_connection()) as connection, connection:
+                                    connection.execute(
+                                        "UPDATE favorite_copies SET source_message_id = ? "
+                                        "WHERE chat_id = ? AND source_message_id = ?",
+                                        (sent_message.message_id, source_chat_id, previous[1]),
+                                    )
                             if use_topics and count + 1 == ARTIST_TOPIC_THRESHOLD:
                                 with closing(history_connection()) as connection:
                                     row = connection.execute(
@@ -3421,7 +3492,7 @@ async def deliver_media(
                 quality=quality,
             )
             summary = (
-                f"Отправлено: {success}, уже были в чате: {skipped}. Не получилось: "
+                f"Отправлено: {success}, уже были в чате: {len(skipped_urls)}. Не получилось: "
                 f"{', '.join(map(str, failed_numbers))}. Повторите только эти ссылки."
             )
             if not await update_status(summary, retry_markup(job_id)):
@@ -3432,6 +3503,19 @@ async def deliver_media(
                 )
             return
         delete_retry_batch(job_id)
+        if skipped_urls:
+            repeats = context.application.bot_data.setdefault("repeat_batches", {})
+            if len(repeats) >= 50:
+                repeats.pop(next(iter(repeats)))
+            repeats[job_id] = {
+                "user_id": query.from_user.id, "chat_id": source_chat_id, "source_message_id": source_message_id,
+                "media_type": media_type, "quality": quality, "urls": skipped_urls, "known_keys": known_keys,
+            }
+            summary = "Эта песня уже есть в чате." if len(urls) == 1 else (
+                f"Отправлено: {success}. Уже были в чате: {len(skipped_urls)}."
+            )
+            await update_status(f"{summary} Если сообщение удалено, скачайте заново.", repeat_markup(job_id))
+            return
         await delete_batch_messages(
             context, source_chat_id, source_message_id, query.message.message_id,
         )
@@ -3967,8 +4051,9 @@ async def findout_action_impl(update: Update, context: ContextTypes.DEFAULT_TYPE
     if job.get("thread_id") != getattr(query.message, "message_thread_id", None):
         await query.answer("Откройте поиск в прежней теме.", show_alert=True)
         return
-    if choice.startswith("one:"):
-        await download_track_card(context, query, job_id, job, int(choice.split(":", 1)[1]))
+    if choice.startswith(("one:", "again:")):
+        action, _, index = choice.partition(":")
+        await download_track_card(context, query, job_id, job, int(index), force=action == "again")
         if job.get("timer"):
             job["timer"].cancel()
         job["timer"] = asyncio.create_task(expire_findout(context, job_id))
@@ -4141,7 +4226,7 @@ def listening_stats_view(user_id: int, period: str, db_path: Path = HISTORY_DB) 
             lines.append(f"{index}. {name(artist['artist'], 90)} · {duration(artist['seconds'])}")
     lines.extend(["", "Только прослушивание в плеере. Паузы и перемотки не учитываются.",
                   "Последние секунды появятся после отправки статистики — обычно до 30 с воспроизведения, либо при паузе.",
-                  "Границы дней: UTC. Отчёт обновляется только по запросу."])
+                  "Границы дней: время Казахстана. Отчёт обновляется только по запросу."])
     rows = [[InlineKeyboardButton(("✓ " if value == period else "") + label, callback_data=f"lstat:{user_id}:{value}")
              for value, label in labels.items()],
             [InlineKeyboardButton("↻ Обновить", callback_data=f"lstat:{user_id}:{period}"),
@@ -4528,8 +4613,9 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(favorites_action, pattern=r"^fav:\d+:(?:\d+|close)$"))
     app.add_handler(CallbackQueryHandler(stats_action, pattern=r"^stats:\d+:(?:\d+|close)$"))
     app.add_handler(CallbackQueryHandler(listening_stats_action, pattern=r"^lstat:\d+:(?:7d|30d|all)$"))
-    app.add_handler(CallbackQueryHandler(findout_action, pattern=r"^find:[a-f0-9]{12}:(?:\d+|one:\d+|download|close)$"))
+    app.add_handler(CallbackQueryHandler(findout_action, pattern=r"^find:[a-f0-9]{12}:(?:\d+|(?:one|again):\d+|download|close)$"))
     app.add_handler(CallbackQueryHandler(cancel_download, pattern=r"^cancel:[a-f0-9]{12}$"))
+    app.add_handler(CallbackQueryHandler(repeat_download, pattern=r"^repeat:[a-f0-9]{12}:(?:run|close)$"))
     app.add_handler(CallbackQueryHandler(retry_download, pattern=r"^retry:[a-f0-9]{12}:(?:run|close)$"))
     app.add_handler(CallbackQueryHandler(
         library_action,
@@ -4537,7 +4623,7 @@ def main() -> None:
     ))
     app.add_handler(CallbackQueryHandler(
         select_playlist,
-        pattern=r"^mix:[a-f0-9]{12}:(?:one:\d+|toggle:\d+|page:\d+|select:(?:all|none)|remember:now|more:next|why:(?:show|back)|close:now|auto:mp3|download:(?:mp3|mp4)|quality:(?:(?:mp3:(?:128|192|320))|(?:mp4:(?:360|480|720))|back))$",
+        pattern=r"^mix:[a-f0-9]{12}:(?:(?:one|again):\d+|toggle:\d+|page:\d+|select:(?:all|none)|remember:now|more:next|why:(?:show|back)|close:now|auto:mp3|download:(?:mp3|mp4)|quality:(?:(?:mp3:(?:128|192|320))|(?:mp4:(?:360|480|720))|back))$",
     ))
     app.add_handler(CallbackQueryHandler(
         send_media,

@@ -128,8 +128,8 @@ class StoreTests(unittest.TestCase):
         self.event(second, 2, "progress", 5)
         self.assertEqual(self.store.stats(42, "all")["total_seconds"], 5)
 
-    def test_daily_utc_split_periods_snapshots_and_restart_persistence(self):
-        self.clock.now = datetime(2026, 11, 29, 23, 59, 58, tzinfo=timezone.utc).timestamp()
+    def test_daily_local_split_periods_snapshots_and_restart_persistence(self):
+        self.clock.now = datetime(2026, 11, 29, 18, 59, 58, tzinfo=timezone.utc).timestamp()
         playback = self.start()
         self.event(playback, 1, "playing", 0)
         self.clock.advance(5)
@@ -142,6 +142,20 @@ class StoreTests(unittest.TestCase):
         self.clock.advance(31 * 86400)
         self.assertEqual(restarted.stats(42, "30d")["total_seconds"], 0)
         self.assertEqual(restarted.stats(42, "all")["artists"], [{"artist": "Main artist", "seconds": 5}])
+
+    def test_period_starts_at_local_midnight(self):
+        # 20:00 UTC on the 29th is already the 30th in Kazakhstan.
+        self.clock.now = datetime(2026, 11, 29, 20, 0, tzinfo=timezone.utc).timestamp()
+        playback = self.start()
+        self.event(playback, 1, "playing", 0)
+        self.clock.advance(5)
+        self.event(playback, 2, "progress", 5)
+        with closing(self.store.connect()) as db:
+            self.assertEqual(db.execute("SELECT day FROM player_daily").fetchone()[0], "2026-11-30")
+        self.clock.now = datetime(2026, 12, 6, 18, 59, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(self.store.stats(42, "7d")["total_seconds"], 5)
+        self.clock.advance(120)
+        self.assertEqual(self.store.stats(42, "7d")["total_seconds"], 0)
 
     def test_old_history_additive_migration_preserves_existing_download_rows(self):
         old = Path(self.directory.name) / "old.sqlite3"

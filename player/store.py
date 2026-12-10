@@ -15,6 +15,8 @@ from bot import history_connection, library_groups, primary_artist
 
 
 SESSION_SECONDS = 12 * 3600
+# Kazakhstan has one fixed offset; listening days follow it.
+LOCAL_TZ = timezone(timedelta(hours=5))
 
 
 class PlayerError(Exception):
@@ -358,8 +360,8 @@ class Store:
             if credit:
                 cursor = credit_end - credit
                 while cursor < credit_end:
-                    day = datetime.fromtimestamp(cursor, timezone.utc).date()
-                    boundary = datetime.combine(day + timedelta(days=1), datetime.min.time(), timezone.utc).timestamp()
+                    day = datetime.fromtimestamp(cursor, LOCAL_TZ).date()
+                    boundary = datetime.combine(day + timedelta(days=1), datetime.min.time(), LOCAL_TZ).timestamp()
                     stop = min(credit_end, boundary)
                     db.execute("INSERT INTO player_daily VALUES (?,?,?,?,?,?,?) ON CONFLICT(user_id,track_id,artist,title,day) "
                                "DO UPDATE SET seconds=seconds+excluded.seconds,updated=excluded.updated", (
@@ -521,7 +523,7 @@ class Store:
         if period not in {"7d", "30d", "all"}:
             raise PlayerError(400, "invalid_period", "Выберите 7 дней, 30 дней или всё время.")
         start = "0000-01-01" if period == "all" else (
-            datetime.fromtimestamp(self.clock(), timezone.utc).date() - timedelta(days=int(period[:-1]) - 1)
+            datetime.fromtimestamp(self.clock(), LOCAL_TZ).date() - timedelta(days=int(period[:-1]) - 1)
         ).isoformat()
         with closing(self.connect()) as db:
             rows = db.execute("SELECT * FROM player_daily WHERE user_id=? AND day>=? ORDER BY updated", (user_id, start)).fetchall()
@@ -531,6 +533,6 @@ class Store:
             track.update(title=row["title"], artist=row["artist"])
             track["seconds"] += row["seconds"]
             artists[row["artist"]] = artists.get(row["artist"], 0) + row["seconds"]
-        return {"period": period, "timezone": "UTC", "total_seconds": sum(artists.values()),
+        return {"period": period, "timezone": "+05:00", "total_seconds": sum(artists.values()),
                 "tracks": sorted(tracks.values(), key=lambda item: item["seconds"], reverse=True),
                 "artists": [{"artist": name, "seconds": seconds} for name, seconds in sorted(artists.items(), key=lambda item: item[1], reverse=True)]}
