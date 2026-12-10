@@ -1834,6 +1834,7 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 "https://www.youtube.com/watch?v=video000063", "mp3", directory, "fast")
         self.assertEqual((path.name, artist, title), ("video000063.m4a", "Artist", "Song"))
         self.assertTrue(bot.is_m4a(path))
+        self.assertEqual(bot.audio_duration(path), 1)
         tags = MP4(path).tags
         self.assertEqual((tags["\xa9ART"], tags["\xa9nam"]), (["Artist"], ["Song"]))
         self.assertEqual(list(directory.iterdir()), [path])

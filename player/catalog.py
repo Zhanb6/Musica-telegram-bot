@@ -185,6 +185,7 @@ class TelegramUploader:
                     misc=count + 1 < bot.ARTIST_TOPIC_THRESHOLD, db_path=self.db_path,
                 )
             target = {"message_thread_id": thread} if thread is not None else {}
+            target["duration"] = bot.audio_duration(path)
             try:
                 with path.open("rb") as audio:
                     if cover:

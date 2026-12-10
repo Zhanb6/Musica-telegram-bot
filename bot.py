@@ -21,6 +21,7 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from dotenv import load_dotenv
+from mutagen import File as AudioFile, MutagenError
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError, TIT2, TPE1
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonCommands, MenuButtonWebApp, ReplyKeyboardMarkup, Update, WebAppInfo
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
@@ -2150,6 +2151,15 @@ async def unshare_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
 
+def audio_duration(path: Path) -> int | None:
+    """Telegram reads the length of MP3 by itself, but shows 00:00 for M4A sent without it."""
+    try:
+        audio = AudioFile(path)
+        return round(audio.info.length) if audio else None
+    except (MutagenError, OSError):
+        return None
+
+
 def is_m4a(path: Path) -> bool:
     with path.open("rb") as file:
         return file.read(12)[4:8] == b"ftyp"
@@ -3471,6 +3481,7 @@ async def deliver_media(
                                         sent_message = await context.bot.send_audio(
                                             chat_id=query.message.chat_id, audio=media, performer=artist,
                                             title=title, filename=filename, thumbnail=cover_file,
+                                            duration=audio_duration(file_path),
                                             read_timeout=60, write_timeout=120, **target,
                                         )
                                     else:

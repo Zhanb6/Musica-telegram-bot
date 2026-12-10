@@ -290,10 +290,11 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
     async def test_deleted_topic_is_recreated_for_upload(self):
         with closing(self.store.connect()) as db, db:
             db.execute("INSERT INTO artist_topics VALUES (42,'__misc__',100)")
-        threads = []
+        threads, durations = [], []
 
         async def send_audio(**payload):
             threads.append(payload['message_thread_id'])
+            durations.append(payload['duration'])
             if threads[-1] == 100:
                 raise bot.BadRequest('Message thread not found')
             return SimpleNamespace(message_id=123, audio=SimpleNamespace(file_id='new_file'))
@@ -305,10 +306,11 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         client.create_forum_topic.return_value = SimpleNamespace(message_thread_id=500)
         client.send_audio = send_audio
         self.service.uploader = TelegramUploader('FAKE', self.db)
-        with patch('player.catalog.Bot', return_value=client):
+        with patch('player.catalog.Bot', return_value=client), patch.object(bot, 'audio_duration', return_value=187):
             final = await self.finish(await self.service.add(42, URL))
         self.assertEqual(final['status'], 'done')
         self.assertEqual(threads, [100, 500])
+        self.assertEqual(durations, [187, 187])
 
     async def test_default_delivery_preserves_artist_topics_and_promotes_fifth_track(self):
         for index in range(4):
