@@ -3265,6 +3265,9 @@ async def repeat_download(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     repeats = context.application.bot_data.setdefault("repeat_batches", {})
     job = repeats.get(job_id)
     if job is None:
+        if job_id in context.application.bot_data.get("active_batches", {}):
+            await query.answer("Уже скачиваю.")
+            return
         await query.answer("Кнопка устарела. Отправьте запрос снова.", show_alert=True)
         if query.message.chat.type == "private":
             try:

@@ -812,6 +812,8 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
             for _ in range(2):  # A double tap sends the song once.
                 press = FakeQuery(f"repeat:{job_id}:run")
                 await bot.repeat_download(SimpleNamespace(callback_query=press), self.context)
+            self.assertEqual(press.answers[-1][0][0], "Уже скачиваю.")
+            self.assertEqual(self.fake_bot.deleted, [])
             await asyncio.gather(*self.context.application.tasks)
         self.assertEqual(len(self.fake_bot.sent), 1)
         with closing(bot.history_connection()) as connection:
