@@ -26,6 +26,7 @@ from .store import PlayerError, Store
 
 
 MAX_DURATION = 1200
+MAX_USER_JOBS = 20
 LOG = logging.getLogger(__name__)
 
 
@@ -173,14 +174,14 @@ class TelegramUploader:
 
 class CatalogService:
     def __init__(self, db_path, token, *, store=None, provider=None, uploader=None,
-                 max_jobs=32, clock=time.time, download_timeout=185, upload_timeout=120):
+                 max_jobs=64, clock=time.time, download_timeout=185, upload_timeout=120):
         self.db_path, self.store = Path(db_path), store or Store(db_path)
         self.provider = provider or ProcessProvider()
         self.uploader = uploader or TelegramUploader(token, self.db_path)
         self.max_jobs, self.clock = max_jobs, clock
         self.download_timeout, self.upload_timeout = download_timeout, upload_timeout
         self.jobs, self.active, self.searches = {}, {}, set()
-        self.lock, self.slot, self.closed = asyncio.Lock(), asyncio.Semaphore(1), False
+        self.lock, self.slot, self.closed = asyncio.Lock(), asyncio.Semaphore(2), False
 
     def _prune(self):
         now = self.clock()
@@ -254,12 +255,11 @@ class CatalogService:
         async with self.lock:
             if self.closed:
                 raise PlayerError(503, "catalog_closed", "Сервис обновляется. Попробуйте позже.")
-            active_id = self.active.get(user_id)
-            if active_id:
-                job = self.jobs[active_id]
-                if job["url"] == url:
-                    return self._snapshot(job)
-                raise PlayerError(409, "import_active", "Сначала дождитесь добавления предыдущей песни.")
+            active = self.active.setdefault(user_id, {})
+            if url in active:
+                return self._snapshot(self.jobs[active[url]])
+            if len(active) >= MAX_USER_JOBS:
+                raise PlayerError(429, "import_queue_full", f"В очереди уже {MAX_USER_JOBS} песен. Дождитесь, пока часть скачается.")
             self._prune()
             if len(self.jobs) >= self.max_jobs:
                 raise PlayerError(429, "import_busy", "Очередь загрузки заполнена. Попробуйте позже.")
@@ -271,7 +271,7 @@ class CatalogService:
                 job["track_id"] = existing
             self.jobs[job["id"]] = job
             if not existing:
-                self.active[user_id] = job["id"]
+                active[url] = job["id"]
                 job["task"] = asyncio.create_task(self._work(job))
             return self._snapshot(job)
 
@@ -328,8 +328,9 @@ class CatalogService:
             job.update(status="error", message=message, error={"code": code, "message": message})
         finally:
             job["updated"] = self.clock()
-            if self.active.get(user_id) == job["id"]:
-                self.active.pop(user_id, None)
+            active = self.active.get(user_id, {})
+            if active.get(url) == job["id"]:
+                del active[url]
 
     async def close(self):
         self.closed = True

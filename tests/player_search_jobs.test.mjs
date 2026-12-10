@@ -25,6 +25,7 @@ function setup({ request, tracks = [], current = null, audio = null } = {}) {
   return { state, calls, context };
 }
 const result = { id: 'video000901', url: 'https://youtu.be/video000901?t=3', title: 'Search title', artist: 'Artist' };
+const other = { ...result, id: 'video000902', url: 'https://youtu.be/video000902' };
 
 test('import uses actual canonical job track ID and duplicate clicks/URL variants share one POST', async () => {
   const pending = deferred(); let posts = 0;
@@ -76,13 +77,13 @@ test('import exposes actual stages, permits retry after failure and marks blocke
   assert.equal(state.addJobs.get(result.id).blocked, true);
 });
 
-test('single active import rejects a different concurrent video and old owner completion never plays', async () => {
+test('concurrent videos are imported together and old owner completion never plays', async () => {
   const pending = deferred(); let posts = 0;
   const { context, state, calls } = setup({ request: async () => { posts++; return pending.promise; } });
   const job = context.addMusic(result);
-  await context.addMusic({ ...result, id: 'video000902', url: 'https://youtu.be/video000902' });
-  assert.equal(posts, 1);
-  state.userId = '222'; pending.resolve({ job: { status: 'done', track_id: 'video000111' } }); await job;
+  const second = context.addMusic(other, { play: false });
+  assert.equal(posts, 2); assert.equal([...state.addJobs.values()].filter(item => item.active).length, 2);
+  state.userId = '222'; pending.resolve({ job: { status: 'done', track_id: 'video000111' } }); await Promise.all([job, second]);
   assert.equal(calls.length, 0);
 });
 
@@ -112,14 +113,19 @@ test('a newer owned direct link plays immediately while the first import only sa
   assert.equal(posts, 1); assert.deepEqual(calls.filter(call => call[0] === 'play').map(call => call[1]), [owned.id]);
 });
 
-test('a newer busy direct link gives visible feedback and supersedes old autoplay without second POST', async () => {
+test('a newer choice is queued and supersedes old autoplay, a quiet download does not', async () => {
   const pending = deferred(); let posts = 0;
-  const { context, state, calls } = setup({ request: async () => { posts++; return pending.promise; } });
-  const first = context.addMusic(result);
-  await context.addMusic({ id: 'video000902', url: 'https://youtu.be/video000902', title: 'New choice' });
-  pending.resolve({ job: { status: 'done', track_id: 'video000111' } }); await first;
-  assert.equal(posts, 1); assert.equal(calls.some(call => call[0] === 'play'), false);
-  assert.match(state.addJobs.get('video000902')?.error || '', /добавля|дождись/i);
+  for (const play of [true, false]) {
+    posts = 0; const slow = deferred();
+    const { context, state, calls } = setup({ request: async (_path, body) => { posts++; return body.url.endsWith('902') ? slow.promise : pending.promise; } });
+    const first = context.addMusic(result), second = context.addMusic(other, { play });
+    pending.resolve({ job: { status: 'done', track_id: 'video000111' } }); await first;
+    assert.equal(posts, 2); assert.equal(calls.some(call => call[0] === 'play'), !play);
+    assert.equal(state.addJobs.get('video000902').active, true);
+    state.tracks.push({ id: 'video000902', title: 'Other', artist: 'Artist' });
+    slow.resolve({ job: { status: 'done', track_id: 'video000902' } }); await second;
+    assert.deepEqual(calls.filter(call => call[0] === 'play').map(call => call[1]), [play ? 'video000902' : 'video000111']);
+  }
 });
 
 test('resubmitting the same pending link renews autoplay intent without duplicating the job', async () => {

@@ -127,7 +127,27 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(final['error']['code'], 'unsupported_track')
         self.assertEqual(self.uploader.calls, [])
 
-    async def test_single_worker_same_user_dedup_and_bounded_queue(self):
+    async def test_one_user_queues_many_songs_two_at_a_time(self):
+        self.provider.block = asyncio.Event()
+        urls = [f'https://www.youtube.com/watch?v=video{number:06d}' for number in range(5)]
+        original = self.provider.download
+
+        async def download(url, directory):
+            path, artist, _, cover = await original(url, directory)
+            return path, artist, f'Song {url[-1]}', cover
+
+        self.provider.download = download
+        jobs = [await self.service.add(42, url) for url in urls]
+        self.assertEqual(len({job['id'] for job in jobs}), 5)
+        self.assertEqual((await self.service.add(42, urls[4]))['id'], jobs[4]['id'])
+        self.provider.block.set()
+        await asyncio.gather(*(job['task'] for job in self.service.jobs.values()))
+        self.assertEqual([(await self.service.status(42, job['id']))['status'] for job in jobs], ['done'] * 5)
+        self.assertEqual(self.provider.maximum, 2)
+        self.assertEqual(len(self.store.tracks(42)), 5)
+        self.assertEqual(self.service.active[42], {})
+
+    async def test_two_workers_same_user_dedup_and_bounded_queue(self):
         self.provider.block = asyncio.Event()
         self.service.max_jobs = 2
         first = await self.service.add(42, URL)
@@ -137,18 +157,17 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(.005)
         same = await self.service.add(42, URL)
         self.assertEqual(first['id'], same['id'])
-        with self.assertRaises(PlayerError) as error:
+        with patch('player.catalog.MAX_USER_JOBS', 1), self.assertRaises(PlayerError) as error:
             await self.service.add(42, OTHER)
-        self.assertEqual(error.exception.status, 409)
+        self.assertEqual((error.exception.status, error.exception.code), (429, 'import_queue_full'))
         second = await self.service.add(99, OTHER)
         with self.assertRaises(PlayerError) as error:
             await self.service.add(100, OTHER)
         self.assertEqual(error.exception.status, 429)
-        self.assertEqual(self.provider.maximum, 1)
         self.provider.block.set()
         await asyncio.gather(*(job['task'] for job in self.service.jobs.values()))
         self.assertEqual((await self.service.status(99, second['id']))['status'], 'done')
-        self.assertEqual(self.provider.maximum, 1)
+        self.assertEqual(self.provider.maximum, 2)
         # Terminal jobs are evicted, keeping the total bounded.
         await self.service.add(100, URL)
         self.assertLessEqual(len(self.service.jobs), 2)

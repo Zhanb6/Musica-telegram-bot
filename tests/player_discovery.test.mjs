@@ -64,7 +64,7 @@ test('real search consumer ignores a stale response after input changes and seri
   const nodes = { 'discover-query': { value: 'old search' }, 'discover-status': {} };
   const pending = []; const paths = [];
   const context = vm.createContext({ state, $: id => nodes[id], discoveryTarget, discoveryIdentity: extras.discoveryIdentity,
-    localSearchTracks: extras.localSearchTracks, searchStorage: () => null, rememberSearch: () => [], renderSearchRecents() {}, renderDiscover() {}, refreshLibrary() {},
+    localSearchTracks: extras.localSearchTracks, searchQueries: extras.searchQueries, searchStorage: () => null, rememberSearch: () => [], renderSearchRecents() {}, renderDiscover() {}, refreshLibrary() {},
     request: path => { paths.push(path); return new Promise(resolve => pending.push(resolve)); },
   });
   vm.runInContext(consumer, context);
@@ -75,4 +75,18 @@ test('real search consumer ignores a stale response after input changes and seri
   assert.equal(paths.length, 2); assert.equal(state.searchResults.length, 0);
   pending[1]({ results: [{ id: 'new-result' }] }); await second;
   assert.equal(state.searchResults[0].id, 'new-result');
+
+  nodes['discover-query'].value = 'one; two; three'; paths.length = 0; pending.length = 0;
+  context.request = async path => { paths.push(path); if (path.endsWith('two')) throw new Error('busy'); return { results: [{ id: path.slice(-3) }, { id: 'shared' }] }; };
+  await context.searchMusic({ preventDefault() {} });
+  assert.deepEqual(paths, ['/api/search?q=one', '/api/search?q=two', '/api/search?q=three']);
+  assert.deepEqual(Array.from(state.searchResults, r => `${r.query}:${r.id}`), ['one:one', 'one:shared', 'three:ree']);
+  assert.match(nodes['discover-status'].textContent, /two/);
+});
+
+test('several songs are split by semicolons and lines, a single link stays whole', () => {
+  assert.deepEqual(extras.searchQueries(' one ;two\nthree;; one'), ['one', 'two', 'three']);
+  assert.deepEqual(extras.searchQueries('Shiza, Other - Song'), ['Shiza, Other - Song']);
+  const link = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&amp;t=1';
+  assert.deepEqual(extras.searchQueries(link), [link]);
 });

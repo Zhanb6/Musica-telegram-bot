@@ -221,9 +221,12 @@ body.keyboard-open #bottom-nav {display:none;}
 .search-recents {display:flex;gap:8px;overflow-x:auto;padding:12px 0 4px;}
 .recent-search {flex-shrink:0;max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;}
 .search-section-title {font-size:17px;line-height:1.4;margin:24px 0 8px;}
-.discovery-row {display:block;padding:0;border-bottom:1px solid var(--border);}
+.discovery-row {display:flex;gap:8px;align-items:center;padding:0;border-bottom:1px solid var(--border);}
 .discovery-select {display:grid;grid-template-columns:48px minmax(0,1fr);align-items:center;gap:12px;width:100%;min-height:76px;padding:12px 0;border:0;border-radius:4px;background:none;color:var(--text);text-align:left;font:inherit;}
 .discovery-select .track-art {width:48px;height:48px;}
+.discovery-select {flex:1;min-width:0;}
+.discovery-download {flex-shrink:0;width:44px;height:44px;border:1px solid var(--border);border-radius:50%;background:none;color:var(--text);font-size:20px;line-height:1;}
+.search-query-title {font-size:14px;line-height:1.4;margin:18px 0 4px;color:var(--muted);}
 .discovery-select:disabled {opacity:.65;}
 .discovery-select .track-copy {display:flex;flex-direction:column;min-width:0;}
 .discovery-duration {font-size:11px;}

@@ -15,6 +15,12 @@ export function discoveryTarget(value) {
   return { kind: 'link', url: url.href };
 }
 
+// Several songs may be listed with semicolons or pasted one per line.
+export function searchQueries(value) {
+  if (discoveryIdentity(value)) return [value.trim()];
+  return [...new Set(value.split(/[;\n]/).map(query => query.trim()).filter(Boolean))];
+}
+
 export function discoveryIdentity(value) {
   try {
     const target = discoveryTarget(value);

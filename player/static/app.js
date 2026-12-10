@@ -11,7 +11,7 @@ import { PlaybackReporter, SerialTransport, scopedTransport } from './telemetry.
 import { previewPlayback } from './preview.mjs';
 import { keyboardViewport, keyboardEditorFrame } from './viewport.mjs';
 import { libraryTracks, groupArtists, ownedArtistTopics } from './library.mjs';
-import { discoveryTarget, discoveryIdentity, localSearchTracks, matchesSearch, readSearchRecents, rememberSearch } from './discovery.mjs';
+import { discoveryTarget, discoveryIdentity, localSearchTracks, matchesSearch, searchQueries, readSearchRecents, rememberSearch } from './discovery.mjs';
 import { PREFERENCE_LIMIT, validatePreferences, nextPlayback, consumeQueuedRequest, queueRequestIsCurrent, shuffledQueue, upcomingPlayback } from './preferences.mjs';
 
 const $ = id => document.getElementById(id);
@@ -1499,7 +1499,7 @@ function renderSearchRecents() {
   for (const query of state.searchRecents) {
     const button = textElement('button', 'chip recent-search', query);
     button.type = 'button';
-    button.addEventListener('click', () => { $('discover-query').value = query; updateDiscoverInput(); searchMusic({ preventDefault() {} }, { plainText: !discoveryIdentity(query) }); });
+    button.addEventListener('click', () => { $('discover-query').value = query; updateDiscoverInput(); searchMusic({ preventDefault() {} }, { plainText: searchQueries(query).length < 2 && !discoveryIdentity(query) }); });
     fragment.append(button);
   }
   $('discover-recents').replaceChildren(fragment);
@@ -1510,7 +1510,7 @@ function renderDiscover() {
   const content = document.createDocumentFragment();
   const query = state.searchQuery;
   const linkId = discoveryIdentity(query);
-  const owned = linkId ? state.tracks.filter(track => track.id === linkId && !track.hidden) : localSearchTracks(state.tracks, query);
+  const owned = linkId ? state.tracks.filter(track => track.id === linkId && !track.hidden) : [...new Set(searchQueries(query).flatMap(text => localSearchTracks(state.tracks, text)))];
   const ownedIds = new Set(owned.map(track => track.id));
   const results = [...state.searchResults];
   if (linkId && !results.some(result => result.id === linkId)) results.push({ id: linkId, url: `https://www.youtube.com/watch?v=${linkId}`, title: 'Песня по ссылке YouTube', artist: '' });
@@ -1530,7 +1530,6 @@ function renderDiscover() {
     }
   }
   const seen = new Set();
-  const active = [...state.addJobs.values()].find(job => job.active);
   const appendResult = result => {
     if (!result.id || seen.has(result.id)) return;
     seen.add(result.id);
@@ -1545,21 +1544,34 @@ function renderDiscover() {
     const copy = textElement('span', 'track-copy', '');
     copy.append(textElement('span', 'track-title', display.title), textElement('span', 'track-performer', display.performer || display.artist || 'YouTube'));
     if (result.duration_seconds > 0) copy.append(textElement('span', 'secondary discovery-duration', clock(result.duration_seconds)));
-    const label = saved?.hidden ? visibility?.pending ? 'Возвращаем…' : visibility?.error ? `Повторить · ${visibility.error}` : 'Скрыта · Вернуть и включить' : job?.active ? job.message : job?.error ? `Повторить · ${job.error}` : active ? 'Дождись добавления текущей песни' : 'Добавить и включить';
+    const label = saved?.hidden ? visibility?.pending ? 'Возвращаем…' : visibility?.error ? `Повторить · ${visibility.error}` : 'Скрыта · Вернуть и включить' : job?.active ? job.message : job?.error ? `Повторить · ${job.error}` : 'Добавить и включить';
     copy.append(textElement('span', `discovery-play-label${job?.error ? ' import-error' : ''}`, label));
-    select.append(art, copy); select.disabled = saved?.hidden ? Boolean(visibility?.pending) : Boolean(job?.active || (active && active.id !== result.id));
+    select.append(art, copy); select.disabled = saved?.hidden ? Boolean(visibility?.pending) : Boolean(job?.active);
     select.setAttribute('aria-label', `${label}: ${result.title} — ${result.artist || 'YouTube'}`);
     select.addEventListener('click', () => {
       const selection = window.getSelection?.();
       if (selection?.toString() && select.contains(selection.anchorNode)) return;
       if (saved?.hidden) setTrackVisibility(saved, false, { play: true }); else addMusic(result);
     });
-    row.append(select); content.append(row);
+    row.append(select);
+    if (!saved && !job?.active) {
+      const download = textElement('button', 'discovery-download', '↓'); download.type = 'button';
+      download.setAttribute('aria-label', `Скачать без включения: ${result.title} — ${result.artist || 'YouTube'}`);
+      download.addEventListener('click', () => addMusic(result, { play: false }));
+      row.append(download);
+    }
+    content.append(row);
   };
-  const pending = [...state.addJobs.values()].filter(job => job.active && !results.some(result => result.id === job.id));
-  if (pending.length) { content.append(textElement('h2', 'search-section-title', 'Добавление')); pending.forEach(job => appendResult(job.result)); }
   const remote = results.filter(result => !state.tracks.some(track => track.id === (state.addJobs.get(result.id)?.trackId || result.id) && !track.hidden));
-  if (remote.length) { content.append(textElement('h2', 'search-section-title', linkId ? 'По ссылке' : 'В YouTube')); remote.forEach(appendResult); }
+  if (remote.length) { content.append(textElement('h2', 'search-section-title', linkId ? 'По ссылке' : remote.some(result => result.query) ? 'Найдено' : 'В YouTube'));
+    let group = '';
+    for (const result of remote) {
+      if (result.query && result.query !== group) { group = result.query; content.append(textElement('h3', 'search-query-title', group)); }
+      appendResult(result);
+    }
+  }
+  const pending = [...state.addJobs.values()].filter(job => (job.active || job.error) && !results.some(result => result.id === job.id));
+  if (pending.length) { content.append(textElement('h2', 'search-section-title', `Загрузка: ${pending.length}`)); pending.forEach(job => appendResult(job.result)); }
   $('discover-results').replaceChildren(content);
 }
 
@@ -1579,70 +1591,85 @@ async function searchMusic(event, { plainText = false } = {}) {
   state.searchQuery = query; state.searchResults = []; renderDiscover();
   try {
     if (query.length < 2) throw new Error('Напиши хотя бы 2 символа.');
-    const target = plainText ? { kind: 'search', query } : discoveryTarget(query);
-    if (target.kind === 'search' && query.length > 150) throw new Error('Для поиска — до 150 символов. Ссылка YouTube может быть длиннее.');
-    if (query.length > 300) throw new Error('Сократи ссылку до 300 символов.');
+    const queries = plainText ? [query] : searchQueries(query);
+    if (!queries.length || queries.some(text => text.length < 2)) throw new Error('В каждом запросе нужно хотя бы 2 символа.');
+    if (queries.length > 10) throw new Error('Можно искать до 10 песен за раз.');
+    const targets = queries.map(text => plainText ? { kind: 'search', query: text } : discoveryTarget(text));
+    const searches = targets.filter(target => target.kind === 'search');
+    if (searches.some(target => target.query.length > 150)) throw new Error('Для поиска — до 150 символов. Ссылка YouTube может быть длиннее.');
+    const links = targets.filter(target => target.kind === 'link').map(target => discoveryIdentity(target.url));
+    if (links.some(id => !id)) throw new Error('Нужна ссылка на отдельную песню YouTube.');
     state.searchRecents = rememberSearch(searchStorage(), state.userId, query, state.searchRecents); renderSearchRecents();
-    if (target.kind === 'link') {
-      const id = discoveryIdentity(target.url);
-      if (!id) throw new Error('Нужна ссылка на отдельную песню YouTube.');
+    const adding = links.map(id => addMusic({ id, url: `https://www.youtube.com/watch?v=${id}`, title: 'Песня по ссылке YouTube', artist: '' }, { play: queries.length === 1 }));
+    if (!searches.length) {
       $('discover-status').textContent = 'Песня и состояние добавления появятся ниже.';
-      await addMusic({ id, url: `https://www.youtube.com/watch?v=${id}`, title: 'Песня по ссылке YouTube', artist: '' });
+      await Promise.all(adding);
       return;
     }
-    $('discover-status').textContent = 'Ищем в YouTube…';
-    if (state.searchFlight) { try { await state.searchFlight; } catch {} }
-    if (requestId !== state.searchRequest) return;
-    const flight = request(`/api/search?q=${encodeURIComponent(query)}`); state.searchFlight = flight;
-    let data;
-    try { data = await flight; } finally { if (state.searchFlight === flight) state.searchFlight = null; }
-    if (requestId !== state.searchRequest) return;
-    if ((data.results || []).some(result => result.in_library && !state.tracks.some(track => track.id === result.id))) await refreshLibrary();
-    if (requestId !== state.searchRequest) return;
-    state.searchResults = [...new Map((data.results || []).map(result => [result.id, result])).values()]; renderDiscover();
-    const count = state.searchResults.length + localSearchTracks(state.tracks, query).length;
-    $('discover-status').textContent = count ? 'Нажми на песню, чтобы включить или добавить её.' : 'Ничего не нашлось. Попробуй другое название.';
+    const found = [], failed = [];
+    for (const [index, { query: text }] of searches.entries()) {
+      $('discover-status').textContent = searches.length > 1 ? `Ищем ${index + 1} из ${searches.length}: ${text}` : 'Ищем в YouTube…';
+      if (state.searchFlight) { try { await state.searchFlight; } catch {} }
+      if (requestId !== state.searchRequest) return;
+      const flight = request(`/api/search?q=${encodeURIComponent(text)}`); state.searchFlight = flight;
+      let data;
+      try { data = await flight; }
+      catch (error) { if (searches.length === 1) throw error; failed.push(text); data = {}; }
+      finally { if (state.searchFlight === flight) state.searchFlight = null; }
+      if (requestId !== state.searchRequest) return;
+      if ((data.results || []).some(result => result.in_library && !state.tracks.some(track => track.id === result.id))) await refreshLibrary();
+      if (requestId !== state.searchRequest) return;
+      for (const result of (data.results || []).slice(0, searches.length > 1 ? 5 : 10)) {
+        if (!found.some(item => item.id === result.id)) found.push(searches.length > 1 ? { ...result, query: text } : result);
+      }
+      state.searchResults = [...found]; renderDiscover();
+    }
+    const count = found.length + searches.flatMap(target => localSearchTracks(state.tracks, target.query)).length;
+    $('discover-status').textContent = failed.length ? `Не удалось найти: ${failed.join('; ')}. Попробуй ещё раз.` : count ? 'Нажми на песню, чтобы включить, или на ↓, чтобы скачать. Можно выбрать сразу несколько.' : 'Ничего не нашлось. Попробуй другое название.';
   } catch (error) { if (requestId === state.searchRequest) $('discover-status').textContent = error.message; }
 }
 
-async function addMusic(result) {
+async function addMusic(result, { play = true } = {}) {
   const id = discoveryIdentity(result.url) || result.id;
   if (!/^[A-Za-z0-9_-]{11}$/.test(id || '')) return;
-  const intent = noteMusicSelection();
+  const intent = play ? noteMusicSelection() : null;
   const owner = state.userId, generation = state.sessionGeneration;
   const previous = state.addJobs.get(id);
   const saved = state.tracks.find(track => track.id === (previous?.trackId || id));
   if (saved) {
+    if (!play) return;
     if (saved.hidden) { await setTrackVisibility(saved, false, { play: true }); return; }
     if (saved.supported === false) { renderDiscover(); return; }
     setContext([saved.id], false, saved.id);
     if (state.current?.id === saved.id) { if (state.audio?.paused) togglePlay(); } else playTrack(saved);
     return;
   }
-  if (previous?.active && previous.owner === owner && previous.generation === generation) { previous.intent = intent; renderDiscover(); return; }
-  if ([...state.addJobs.values()].some(job => job.active && job.owner === owner && job.generation === generation)) {
-    state.addJobs.set(id, { id, result: { ...result, id }, active: false, error: 'Сейчас добавляется другая песня. Дождись завершения и нажми ещё раз.', owner, generation, intent });
-    renderDiscover(); return;
-  }
+  if (previous?.active && previous.owner === owner && previous.generation === generation) { if (play) previous.intent = intent; renderDiscover(); return; }
   const entry = { id, result: { ...result, id }, active: true, message: 'Отправляем на добавление…', intent, owner, generation };
   const currentEntry = () => state.userId === owner && state.sessionGeneration === generation && state.addJobs.get(id) === entry;
   state.addJobs.set(id, entry); renderDiscover();
   try {
     let { job } = await request('/api/library/add', { url: `https://www.youtube.com/watch?v=${id}` });
     if (!currentEntry()) return;
-    const deadline = Date.now() + 15 * 60 * 1000;
+    const deadline = Date.now() + 60 * 60 * 1000;
     while (job.status !== 'done' && job.status !== 'error') {
       const message = job.stage === 'downloading' ? 'Получаем MP3…' : job.stage === 'uploading' ? 'Сохраняем в библиотеку…' : job.message || 'В очереди на добавление…';
       if (entry.message !== message) { entry.message = message; renderDiscover(); }
       if (Date.now() > deadline) throw new Error('Добавление продолжается. Нажми ещё раз, чтобы проверить.');
-      await new Promise(resolve => setTimeout(resolve, 1500));
+      // Many queued songs share one polling budget.
+      const active = [...state.addJobs.values()].filter(item => item.active).length;
+      await new Promise(resolve => setTimeout(resolve, 1500 * Math.max(1, active)));
       if (!currentEntry()) return;
       ({ job } = await request(`/api/jobs/${encodeURIComponent(job.id)}`));
       if (!currentEntry()) return;
     }
     if (job.status === 'error') throw new Error(job.message || 'Не удалось добавить. Попробуй ещё раз.');
     entry.trackId = job.track_id;
-    if (!await refreshLibrary() || !currentEntry()) return;
+    // Refresh in order, so an older response cannot hide a song that finished later.
+    const refresh = state.libraryRefresh ? state.libraryRefresh.catch(() => {}).then(refreshLibrary) : refreshLibrary();
+    state.libraryRefresh = refresh;
+    const refreshed = await refresh.finally(() => { if (state.libraryRefresh === refresh) state.libraryRefresh = null; });
+    if (!refreshed || !currentEntry()) return;
     const track = state.tracks.find(track => track.id === job.track_id);
     if (!track) throw new Error('Песня сохранена. Обнови библиотеку, чтобы включить её.');
     entry.active = false; entry.message = 'Добавлено'; renderDiscover();
@@ -1818,6 +1845,14 @@ $('action-dialog').addEventListener('close', () => { if (!$('action-dialog').ope
 $('action-dialog').addEventListener('sheetclosing', () => { cleanupQueueDrag(); if (state.actionView === 'recognition') cancelRecognition(); });
 $('discover-form').addEventListener('submit', searchMusic);
 $('discover-query').addEventListener('input', updateDiscoverInput);
+$('discover-query').addEventListener('paste', event => {
+  const lines = searchQueries(event.clipboardData?.getData('text') || '');
+  if (lines.length < 2) return;
+  event.preventDefault();
+  const input = event.currentTarget;
+  input.setRangeText(lines.join('; ').slice(0, 1500), input.selectionStart, input.selectionEnd, 'end');
+  updateDiscoverInput();
+});
 $('close-notice').addEventListener('click', () => { $('notice').hidden = true; });
 let searchFrame;
 $('search').addEventListener('input', () => { cancelAnimationFrame(searchFrame); searchFrame = requestAnimationFrame(renderLibrary); });
