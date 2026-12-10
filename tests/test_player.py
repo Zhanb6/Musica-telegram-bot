@@ -199,7 +199,7 @@ class FakeCatalog:
         return [{"id": "video000073", "title": "New song", "artist": "Artist", "duration_seconds": 180,
                  "in_library": False, "url": "https://www.youtube.com/watch?v=video000073"}]
 
-    async def add(self, user_id, url):
+    async def add(self, user_id, url, *, fast=False):
         self.calls.append(("add", user_id, url))
         return {"id": "test-job", "status": "queued", "message": "В очереди"}
 

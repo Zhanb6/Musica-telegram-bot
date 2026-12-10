@@ -848,6 +848,7 @@ async function initialize() {
     renderPreferences();
     if (ownerChanged) { renderHistory(); renderMix(); renderPlaylists(); switchTab('library', { root: true }); }
     $('gate').hidden = true;
+    renderDownloadMode();
     $('app').hidden = false;
     restoreListening();
     $('now-playing').hidden = !state.audio || !state.current;
@@ -1673,11 +1674,11 @@ async function addMusic(result, { play = true } = {}) {
   const currentEntry = () => state.userId === owner && state.sessionGeneration === generation && state.addJobs.get(id) === entry;
   state.addJobs.set(id, entry); renderDiscover();
   try {
-    let { job } = await request('/api/library/add', { url: `https://www.youtube.com/watch?v=${id}` });
+    let { job } = await request('/api/library/add', { url: `https://www.youtube.com/watch?v=${id}`, ...(fastDownload() ? { fast: true } : {}) });
     if (!currentEntry()) return;
     const deadline = Date.now() + 60 * 60 * 1000;
     while (job.status !== 'done' && job.status !== 'error') {
-      const message = job.stage === 'downloading' ? 'Получаем MP3…' : job.stage === 'uploading' ? 'Сохраняем в библиотеку…' : job.message || 'В очереди на добавление…';
+      const message = job.stage === 'downloading' ? 'Скачиваем песню…' : job.stage === 'uploading' ? 'Сохраняем в библиотеку…' : job.message || 'В очереди на добавление…';
       if (entry.message !== message) { entry.message = message; renderDiscover(); }
       if (Date.now() > deadline) throw new Error('Добавление продолжается. Нажми ещё раз, чтобы проверить.');
       // Many queued songs share one polling budget.
@@ -1705,9 +1706,19 @@ async function addMusic(result, { play = true } = {}) {
   finally { entry.active = false; if (currentEntry()) renderDiscover(); }
 }
 
+function fastDownload() {
+  try { return window.localStorage.getItem(`musica.fast.v1.${state.userId}`) === '1'; } catch { return false; }
+}
+
+function renderDownloadMode() {
+  const fast = fastDownload();
+  $('download-mode').textContent = `Загрузка: ${fast ? 'быстрая' : 'обычная'}`;
+  $('download-mode').setAttribute('aria-pressed', String(fast));
+}
+
 function openTransfer() {
   state.transfer ||= new PlaylistTransfer({
-    request,
+    request: (path, payload, options) => request(path, path === '/api/library/add' && fastDownload() ? { ...payload, fast: true } : payload, options),
     getIdentity: () => state.csrf ? `${state.userId}:${state.sessionGeneration}` : null,
     getTracks: () => state.tracks,
     openContent: () => { const content = openActions('Перенести музыку'); state.actionView = 'transfer'; return content; },
@@ -1867,6 +1878,11 @@ $('current-actions').addEventListener('click', () => { if (state.preview) openTr
 $('close-action').addEventListener('click', () => closeSheet($('action-dialog')));
 $('action-dialog').addEventListener('close', () => { if (!$('action-dialog').open) { cleanupQueueDrag(); cancelRecognition(); state.actionView = null; state.queueRevision++; } });
 $('action-dialog').addEventListener('sheetclosing', () => { cleanupQueueDrag(); if (state.actionView === 'recognition') cancelRecognition(); });
+$('download-mode').addEventListener('click', () => {
+  try { window.localStorage.setItem(`musica.fast.v1.${state.userId}`, fastDownload() ? '0' : '1'); } catch {}
+  renderDownloadMode();
+  notice(fastDownload() ? 'Новые песни сохраняются сразу в M4A, без конвертации.' : 'Новые песни конвертируются в MP3.');
+});
 $('discover-form').addEventListener('submit', searchMusic);
 $('discover-query').addEventListener('input', updateDiscoverInput);
 $('discover-query').addEventListener('paste', event => {

@@ -54,7 +54,8 @@ SHARE_SEND_INTERVAL = 1.0
 ZIP_PART_TARGET_BYTES = 45_000_000
 ZIP_FETCH_LIMIT_BYTES = 20_000_000
 SHARE_TOKEN = re.compile(r"^[A-Za-z0-9_-]{32}$")
-QUALITY_OPTIONS = {"mp3": ("128", "192", "320"), "mp4": ("360", "480", "720")}
+# "fast" keeps the original M4A audio instead of converting it to MP3.
+QUALITY_OPTIONS = {"mp3": ("fast", "128", "192", "320"), "mp4": ("360", "480", "720")}
 DEFAULT_QUALITY = {"mp3": "192", "mp4": "480"}
 VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
 PLAYLIST_ID = re.compile(r"^[A-Za-z0-9_-]{2,100}$")
@@ -1441,6 +1442,24 @@ def tag_mp3(path: Path, artist: str | None, title: str, cover: Path | None = Non
     tags.save(path)
 
 
+def tag_m4a(path: Path, artist: str | None, title: str, cover: Path | None = None) -> None:
+    """Add tags without re-encoding; the moov atom goes first so playback starts at once."""
+    target = path.with_name("tagged.m4a")
+    command = ["ffmpeg", "-loglevel", "error", "-y", "-i", f"file:{path}"]
+    if cover:
+        command += ["-i", f"file:{cover}", "-map", "0:a", "-map", "1:v", "-disposition:v:0", "attached_pic"]
+    command += ["-c", "copy", "-movflags", "+faststart", "-metadata", f"title={title}"]
+    if artist:
+        command += ["-metadata", f"artist={artist}"]
+    try:
+        subprocess.run([*command, f"file:{target}"], check=True, timeout=60,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        target.replace(path)
+    except (OSError, subprocess.SubprocessError) as exc:
+        LOG.warning("Could not tag M4A: %s", exc)
+        target.unlink(missing_ok=True)
+
+
 def youtube_cover(url: str, directory: Path) -> Path | None:
     """Fetch a small YouTube preview; cover failures must not block the audio."""
     video_id = parse_qs(urlsplit(url).query)["v"][0]
@@ -1494,6 +1513,9 @@ def download_media(
             "format": "bestaudio/best",
             "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": quality}],
         })
+        if quality == "fast":  # Sources without M4A are still converted.
+            options["format"] = "bestaudio[ext=m4a][acodec^=mp4a]/bestaudio/best"
+            options["postprocessors"][0].update(preferredcodec="m4a>m4a/mp3", preferredquality=DEFAULT_QUALITY["mp3"])
     else:
         options.update({
             "format": f"bv[height<={quality}][vcodec^=avc1]+ba[ext=m4a]/b[height<={quality}][ext=mp4]",
@@ -1512,6 +1534,8 @@ def download_media(
     if not info:
         raise ValueError("Не удалось получить видео.")
     files = list(directory.glob(f"*.{media_type}"))
+    if quality == "fast":
+        files += directory.glob("*.m4a")
     if not files:
         raise ValueError("Не удалось создать файл нужного формата. Проверьте ffmpeg и обновите yt-dlp.")
     file_path = files[0]
@@ -1519,7 +1543,10 @@ def download_media(
     cover = None
     if media_type == "mp3":
         cover = youtube_cover(url, directory)
-        tag_mp3(file_path, artist, title, cover)
+        if file_path.suffix == ".m4a":
+            tag_m4a(file_path, artist, title, cover)
+        else:
+            tag_mp3(file_path, artist, title, cover)
     if file_path.stat().st_size > MAX_FILE_BYTES:
         raise ValueError("Файл больше 50 МБ. Попробуйте более короткое видео.")
     return file_path, artist, title, cover
@@ -2123,6 +2150,11 @@ async def unshare_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
 
+def is_m4a(path: Path) -> bool:
+    with path.open("rb") as file:
+        return file.read(12)[4:8] == b"ftyp"
+
+
 def zip_track_name(number: int, track: dict) -> str:
     """Number entries and keep names safe, short and unique on phone filesystems."""
     label = f"{track['artist']} - {track['title']}"
@@ -2350,6 +2382,8 @@ async def export_shared_zip(
                                 raise ValueError("MP3 больше лимита getFile 20 МБ")
                             if not size:
                                 raise ValueError("пустой MP3")
+                            if is_m4a(mp3_path):
+                                name = name.removesuffix(".mp3") + ".m4a"
                         except (TelegramError, OSError, ValueError) as exc:
                             LOG.warning("Could not fetch shared MP3 %s for ZIP: %s", track["video_id"], exc)
                             if isinstance(exc, ValueError) and str(exc) == "MP3 больше лимита getFile 20 МБ":
@@ -2703,7 +2737,7 @@ def quality_markup(job_id: str, media_type: str, *, mix: bool = False, dismiss: 
     unit = "кбит/с" if media_type == "mp3" else "p"
     prefix = f"mix:{job_id}:quality:{media_type}:" if mix else f"quality:{job_id}:{media_type}:"
     rows = [[InlineKeyboardButton(
-        f"{quality} {unit}", callback_data=f"{prefix}{quality}"
+        "Быстро, без конвертации (M4A)" if quality == "fast" else f"{quality} {unit}", callback_data=f"{prefix}{quality}"
     )] for quality in QUALITY_OPTIONS[media_type]]
     if mix:
         rows.append([InlineKeyboardButton("◀️ К списку", callback_data=f"mix:{job_id}:quality:back")])
@@ -3379,7 +3413,9 @@ async def deliver_media(
             if state["cancelled"]:
                 break
             await update_status(
-                f"Скачиваю {media_type.upper()} {quality}{'p' if media_type == 'mp4' else ' кбит/с'}: {index}/{len(urls)}…",
+                ("Быстро скачиваю песню" if quality == "fast" else
+                 f"Скачиваю {media_type.upper()} {quality}{'p' if media_type == 'mp4' else ' кбит/с'}")
+                + f": {index}/{len(urls)}…",
                 cancel_markup(job_id),
             )
             try:
@@ -3412,7 +3448,7 @@ async def deliver_media(
                             skipped_urls.append(url)
                             continue
                         previous = saved_track(source_chat_id, url, key) if force else None
-                        filename = display_filename(artist, title, media_type)
+                        filename = display_filename(artist, title, file_path.suffix[1:])
                         thread = None
                         misc_thread = None
                         if use_topics:
@@ -4633,11 +4669,11 @@ def main() -> None:
     ))
     app.add_handler(CallbackQueryHandler(
         select_playlist,
-        pattern=r"^mix:[a-f0-9]{12}:(?:(?:one|again):\d+|toggle:\d+|page:\d+|select:(?:all|none)|remember:now|more:next|why:(?:show|back)|close:now|auto:mp3|download:(?:mp3|mp4)|quality:(?:(?:mp3:(?:128|192|320))|(?:mp4:(?:360|480|720))|back))$",
+        pattern=r"^mix:[a-f0-9]{12}:(?:(?:one|again):\d+|toggle:\d+|page:\d+|select:(?:all|none)|remember:now|more:next|why:(?:show|back)|close:now|auto:mp3|download:(?:mp3|mp4)|quality:(?:(?:mp3:(?:fast|128|192|320))|(?:mp4:(?:360|480|720))|back))$",
     ))
     app.add_handler(CallbackQueryHandler(
         send_media,
-        pattern=r"^(?:(?:mp3|mp4):[a-f0-9]{12}|format:[a-f0-9]{12}:(?:back|close)|quality:[a-f0-9]{12}:(?:mp3:(?:128|192|320)|mp4:(?:360|480|720)))$",
+        pattern=r"^(?:(?:mp3|mp4):[a-f0-9]{12}|format:[a-f0-9]{12}:(?:back|close)|quality:[a-f0-9]{12}:(?:mp3:(?:fast|128|192|320)|mp4:(?:360|480|720)))$",
     ))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, receive_text))
     LOG.info("Bot started")

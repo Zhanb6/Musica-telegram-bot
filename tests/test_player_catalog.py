@@ -34,8 +34,9 @@ class Provider:
     async def search(self, query):
         return [{'url': URL, 'title': 'Artist — Full song title', 'duration_seconds': 180}]
 
-    async def download(self, url, directory):
+    async def download(self, url, directory, fast=False):
         self.downloads.append(url)
+        self.fast = fast
         self.directories.append(directory)
         self.active += 1
         self.maximum = max(self.maximum, self.active)
@@ -92,6 +93,11 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
             await self.service.status(99, job['id'])
         self.assertEqual(error.exception.status, 404)
 
+    async def test_fast_mode_reaches_provider(self):
+        for url, fast in ((URL, True), (OTHER, False)):
+            await self.finish(await self.service.add(42, url, fast=fast))
+            self.assertIs(self.provider.fast, fast)
+
     async def test_duplicates_by_video_and_actual_song_key_do_not_upload_again(self):
         bot.record_sent_track(42, URL, 'Artist', 'Song', self.db, file_id='existing')
         first = await self.service.add(42, URL)
@@ -132,7 +138,7 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         urls = [f'https://www.youtube.com/watch?v=video{number:06d}' for number in range(5)]
         original = self.provider.download
 
-        async def download(url, directory):
+        async def download(url, directory, fast=False):
             path, artist, _, cover = await original(url, directory)
             return path, artist, f'Song {url[-1]}', cover
 
@@ -386,7 +392,9 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                     result = worker('download', {'url': URL, 'directory': directory})
                 self.assertEqual((result['file'], result['title']), ('song.mp3', 'Song'))
                 self.assertEqual(calls, ['extract', 'download'])
-                self.assertEqual(factory.call_args.args[0]['postprocessors'][0]['preferredquality'], '128')
+                with patch('player.catalog.bot.YoutubeDL', factory):
+                    worker('download', {'url': URL, 'directory': directory, 'fast': True})
+                self.assertEqual(factory.call_args.args[0]['postprocessors'][0]['preferredcodec'], 'm4a>m4a/mp3')
             for bad in ({'duration': 1201}, {'duration': None}, {'is_live': True}):
                 with self.subTest(bad=bad), tempfile.TemporaryDirectory() as directory:
                     calls = []

@@ -72,7 +72,7 @@ test('import exposes actual stages, permits retry after failure and marks blocke
   context.renderDiscover = () => snapshots.push(state.addJobs.get(result.id)?.message);
   await context.addMusic(result); assert.match(state.addJobs.get(result.id).error, /Temporary/);
   fail = false; await context.addMusic(result);
-  assert.ok(snapshots.includes('Получаем MP3…'));
+  assert.ok(snapshots.includes('Скачиваем песню…'));
   const play = calls.find(call => call[0] === 'play'); play[3]();
   assert.equal(state.addJobs.get(result.id).blocked, true);
 });

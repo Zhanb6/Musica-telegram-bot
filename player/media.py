@@ -10,8 +10,7 @@ from contextlib import asynccontextmanager
 from weakref import WeakValueDictionary
 
 import aiohttp
-from mutagen import MutagenError
-from mutagen.mp3 import MP3
+from mutagen import File as AudioFile, MutagenError
 
 from .store import PlayerError
 
@@ -80,7 +79,8 @@ class MediaCache:
         path = self.path(file_id)
         if path.is_file():
             try:
-                return float(MP3(path).info.length)
+                audio = AudioFile(path)
+                return float(audio.info.length) if audio else None
             except (MutagenError, OSError, ValueError):
                 pass
         return None

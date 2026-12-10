@@ -155,8 +155,8 @@ class ProcessProvider:
         return [{"url": url, "title": label, "artist": "", "key": key, "duration_seconds": duration}
                 for url, label, key, duration in await asyncio.wait_for(work, 12)]
 
-    async def download(self, url, directory):
-        result = await self._run("download", {"url": url, "directory": str(directory)}, 180)
+    async def download(self, url, directory, fast=False):
+        result = await self._run("download", {"url": url, "directory": str(directory), "fast": fast}, 180)
         return (directory / result["file"], result.get("artist"), result["title"],
                 directory / result["cover"] if result.get("cover") else None)
 
@@ -191,13 +191,13 @@ class TelegramUploader:
                         with cover.open("rb") as thumbnail:
                             sent = await client.send_audio(
                                 chat_id=user_id, audio=audio, performer=artist, title=title,
-                                filename=bot.display_filename(artist, title, "mp3"), thumbnail=thumbnail,
+                                filename=bot.display_filename(artist, title, path.suffix[1:]), thumbnail=thumbnail,
                                 read_timeout=60, write_timeout=90, **target,
                             )
                     else:
                         sent = await client.send_audio(
                             chat_id=user_id, audio=audio, performer=artist, title=title,
-                            filename=bot.display_filename(artist, title, "mp3"), read_timeout=60, write_timeout=90, **target,
+                            filename=bot.display_filename(artist, title, path.suffix[1:]), read_timeout=60, write_timeout=90, **target,
                         )
             except BadRequest as exc:
                 if thread is None or not bot.missing_topic(exc):
@@ -299,7 +299,7 @@ class CatalogService:
         finally:
             self.searches.discard((task, user_id))
 
-    async def add(self, user_id, url):
+    async def add(self, user_id, url, *, fast=False):
         url = normalized_url(url)
         identity = video_id(url)
         async with self.lock:
@@ -314,7 +314,7 @@ class CatalogService:
             if len(self.jobs) >= self.max_jobs:
                 raise PlayerError(429, "import_busy", "Очередь загрузки заполнена. Попробуйте позже.")
             existing = await asyncio.to_thread(self._existing, user_id, identity)
-            job = {"id": secrets.token_hex(16), "user_id": user_id, "url": url,
+            job = {"id": secrets.token_hex(16), "user_id": user_id, "url": url, "fast": fast,
                    "status": "done" if existing else "queued", "message": "Уже в библиотеке" if existing else "В очереди на добавление",
                    "updated": self.clock()}
             if existing:
@@ -335,10 +335,10 @@ class CatalogService:
         user_id, url = job["user_id"], job["url"]
         try:
             async with self.slot:
-                job.update(status="running", stage="downloading", message="Получаем MP3…")
+                job.update(status="running", stage="downloading", message="Скачиваем песню…")
                 with tempfile.TemporaryDirectory(prefix="telega-player-import-") as temporary:
                     directory = Path(temporary)
-                    path, artist, title, cover = await asyncio.wait_for(self.provider.download(url, directory), self.download_timeout)
+                    path, artist, title, cover = await asyncio.wait_for(self.provider.download(url, directory, fast=job["fast"]), self.download_timeout)
                     path = Path(path).resolve()
                     if not path.is_relative_to(directory.resolve()) or not path.is_file() or not 0 < path.stat().st_size <= MAX_MEDIA_BYTES:
                         raise PlayerError(422, "unsupported_track", "Плеер поддерживает MP3 размером до 20 МБ.")
@@ -407,7 +407,7 @@ def worker(mode, payload):
                 or not isinstance(duration, (float, int)) or not 0 < duration <= MAX_DURATION):
             raise UnsupportedTrack("Unsupported duration")
 
-    path, artist, title, cover = bot.download_media(url, "mp3", directory, "128", check)
+    path, artist, title, cover = bot.download_media(url, "mp3", directory, "fast" if payload.get("fast") else "128", check)
     if path.stat().st_size > MAX_MEDIA_BYTES:
         raise UnsupportedTrack("Unsupported size")
     return {"file": path.name, "artist": artist, "title": title, "cover": cover.name if cover else None}

@@ -13,6 +13,7 @@ import aiohttp
 from aiohttp import web
 from dotenv import load_dotenv
 
+from bot import is_m4a
 from .auth import public_origin, verify_init_data
 from .media import MediaCache, TelegramMedia
 from .store import PlayerError, SESSION_SECONDS, Store
@@ -35,7 +36,7 @@ SECURITY = {
 class MediaResponse(web.FileResponse):
     """Hold the cache lease until aiohttp has opened and sent this file."""
     def __init__(self, path, lease):
-        super().__init__(path, headers={**SECURITY, "Content-Type": "audio/mpeg"})
+        super().__init__(path, headers={**SECURITY, "Content-Type": "audio/mp4" if is_m4a(path) else "audio/mpeg"})
         self.lease = lease
 
     async def prepare(self, request):
@@ -344,7 +345,7 @@ async def catalog_search(request):
 
 async def catalog_add(request):
     data = await body(request)
-    job = await request.app[STATE]["catalog"].add(request[SESSION]["user_id"], data.get("url"))
+    job = await request.app[STATE]["catalog"].add(request[SESSION]["user_id"], data.get("url"), fast=data.get("fast") is True)
     return web.json_response({"job": job}, status=202)
 
 

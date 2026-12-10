@@ -60,7 +60,7 @@ test('Same-owner reauthentication restores paused mini controls and explicit Pla
     renderSearchRecents() {}, renderDiscover() {}, readResume: () => null, renderPreferences() {}, renderLibrary() {}, renderPlaybackState() {}, measurePlayer() {},
     noteMusicSelection() {}, retryTrack: track => { assert.equal(track, state.current); rebuilt++; }, notice() {},
   });
-  vm.runInContext(section('async function initialize(', '\nasync function connectPlayerState(') + 'function restoreListening() {}' + section('function togglePlay(', '\nfunction openFullPlayer('), context);
+  vm.runInContext(section('async function initialize(', '\nasync function connectPlayerState(') + 'function restoreListening() {} function renderDownloadMode() {}' + section('function togglePlay(', '\nfunction openFullPlayer('), context);
   await context.initialize(); assert.equal(state.csrf, 'new'); assert.equal(audio.paused, true); assert.equal(plays, 0); assert.equal($('now-playing').hidden, false);
   context.togglePlay(); assert.equal(rebuilt, 1); assert.equal(plays, 0);
 });
@@ -174,6 +174,6 @@ for (const child of ['history', 'mix']) test(`new-owner initialization removes p
     recordResume() {}, cancelRecognition() {}, closeSheet() {}, measurePlayer() {}, syncSystemMedia() {}, noteMusicSelection() {},
     request: async path => path === '/api/auth' ? { csrf: 'new', user: { id: 333 } } : path === '/api/favorites' ? { track_ids: [] } : { playlists: [] }, refreshLibrary: async () => { state.tracks = []; return true; }, restorePreferences() {}, connectPlayerState: async () => {}, readSearchRecents: () => [], searchStorage: () => null, renderSearchRecents() {}, renderDiscover() {}, readResume: () => null, renderPreferences() {}, renderLibrary() {}, renderPlaybackState() {}, renderPlaylists() {}, renderHistory() {}, renderMix() {}, syncBackButton() {}, scrollPageTo() {},
   });
-  vm.runInContext(section('function authFailed(', '\nasync function request(') + section('function resetOwnerPresentation(', '\nasync function connectPlayerState(') + 'function restoreListening() {}' + section('function switchTab(', '\nfunction updateTelegramInsets('), context);
+  vm.runInContext(section('function authFailed(', '\nasync function request(') + section('function resetOwnerPresentation(', '\nasync function connectPlayerState(') + 'function restoreListening() {} function renderDownloadMode() {}' + section('function switchTab(', '\nfunction updateTelegramInsets('), context);
   context.authFailed('expired'); await context.initialize(); assert.equal(state.userId, '333'); assert.equal(revealed, true); assert.equal(state.tab, 'library'); assert.equal(state.libraryChild, null); assert.equal($('library-view').hidden, false); assert.equal($('playlist-list').textContent, ''); assert.equal($('track-rankings').textContent, ''); assert.equal(state.selectedArtist, null); assert.equal(state.selectedPlaylist, null); assert.equal(state.onlyFavorites, false); assert.equal(state.statsRequest, 5);
 });

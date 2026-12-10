@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from mutagen.mp4 import MP4
 import bot
 from mutagen.id3 import APIC, ID3
 from telegram import Bot, Update
@@ -1809,6 +1810,36 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
             await bot.select_playlist(SimpleNamespace(callback_query=downloader), self.context)
             await asyncio.gather(*self.context.application.tasks)
         self.assertEqual(deliver.await_args.kwargs["quality"], "128")
+
+    def test_fast_audio_keeps_m4a_with_tags_and_original_stream(self):
+        directory = Path(self.directory.name) / "fast"
+        directory.mkdir()
+
+        class FakeYoutubeDL:
+            def __init__(self, settings):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return None
+            def extract_info(self, url, download):
+                return {"title": "Artist - Song"}
+            def process_ie_result(self, info, download):
+                subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "1",
+                                "-c:a", "aac", str(directory / "video000063.m4a")], check=True)
+                return info
+
+        with patch.object(bot, "YoutubeDL", FakeYoutubeDL), patch.object(bot, "youtube_cover", return_value=None):
+            path, artist, title, _ = bot.download_media(
+                "https://www.youtube.com/watch?v=video000063", "mp3", directory, "fast")
+        self.assertEqual((path.name, artist, title), ("video000063.m4a", "Artist", "Song"))
+        self.assertTrue(bot.is_m4a(path))
+        tags = MP4(path).tags
+        self.assertEqual((tags["\xa9ART"], tags["\xa9nam"]), (["Artist"], ["Song"]))
+        self.assertEqual(list(directory.iterdir()), [path])
+        mp3 = directory / "old.mp3"
+        mp3.write_bytes(b"ID3audio")
+        self.assertFalse(bot.is_m4a(mp3))
 
     async def test_download_options_match_selected_quality(self):
         options = []
