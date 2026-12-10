@@ -1822,9 +1822,10 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
             def __exit__(self, *args):
                 return None
             def extract_info(self, url, download):
-                if download:
-                    (directory / "result.mp4").write_bytes(b"video")
                 return {"title": "Artist - Song"}
+            def process_ie_result(self, info, download):
+                (directory / "result.mp4").write_bytes(b"video")
+                return info
 
         with patch.object(bot, "YoutubeDL", FakeYoutubeDL):
             bot.download_media("https://www.youtube.com/watch?v=video000063", "mp4", directory, "720")

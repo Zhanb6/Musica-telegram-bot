@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import bot
-from player.catalog import CatalogService, ProcessProvider, TelegramUploader, normalized_url, worker
+from player.catalog import CatalogService, ProcessProvider, TelegramUploader, UnsupportedTrack, normalized_url, worker
 from player.media import MAX_MEDIA_BYTES
 from player.store import PlayerError, Store
 
@@ -362,22 +362,59 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         kill.assert_called_once_with(created[0].pid, signal.SIGKILL)
         self.assertEqual(created[0].returncode, -signal.SIGKILL)
 
-    async def test_worker_download_uses_128_quality_and_rejects_long_sources(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / 'song.mp3'
-            path.write_bytes(b'audio')
-            extractor = SimpleNamespace(extract_info=lambda *a, **k: {'duration': 180})
+    async def test_worker_download_extracts_once_and_rejects_long_or_live_sources(self):
+        def downloader(info, calls):
+            def process(preview, download):
+                calls.append('download')
+                (Path(directory) / 'song.mp3').write_bytes(b'audio')
+                return preview
+
+            def extract(url, download):
+                calls.append('extract')
+                return info
+
             manager = unittest.mock.MagicMock()
-            manager.__enter__.return_value = extractor
-            with patch('player.catalog.bot.YoutubeDL', return_value=manager), patch('player.catalog.bot.download_media', return_value=(path, 'Artist', 'Song', None)) as download:
-                result = worker('download', {'url': URL, 'directory': directory})
-                self.assertEqual(result['file'], path.name)
-                download.assert_called_once_with(URL, 'mp3', Path(directory), '128')
-            manager.__enter__.return_value = SimpleNamespace(extract_info=lambda *a, **k: {'duration': 1201})
-            with patch('player.catalog.bot.YoutubeDL', return_value=manager), patch('player.catalog.bot.download_media') as download:
-                with self.assertRaises(ValueError):
-                    worker('download', {'url': URL, 'directory': directory})
-                download.assert_not_called()
+            manager.__enter__.return_value = SimpleNamespace(extract_info=extract, process_ie_result=process)
+            return unittest.mock.Mock(return_value=manager)
+
+        base = {'title': 'Song', 'artist': 'Artist', 'duration': 180}
+        with patch('player.catalog.bot.youtube_cover', return_value=None), patch('player.catalog.bot.tag_mp3'):
+            with tempfile.TemporaryDirectory() as directory:
+                calls, factory = [], None
+                factory = downloader(base, calls)
+                with patch('player.catalog.bot.YoutubeDL', factory):
+                    result = worker('download', {'url': URL, 'directory': directory})
+                self.assertEqual((result['file'], result['title']), ('song.mp3', 'Song'))
+                self.assertEqual(calls, ['extract', 'download'])
+                self.assertEqual(factory.call_args.args[0]['postprocessors'][0]['preferredquality'], '128')
+            for bad in ({'duration': 1201}, {'duration': None}, {'is_live': True}):
+                with self.subTest(bad=bad), tempfile.TemporaryDirectory() as directory:
+                    calls = []
+                    with patch('player.catalog.bot.YoutubeDL', downloader({**base, **bad}, calls)), self.assertRaises(UnsupportedTrack):
+                        worker('download', {'url': URL, 'directory': directory})
+                    self.assertEqual(calls, ['extract'])
+
+    async def test_search_prepares_one_worker_that_the_next_download_reuses(self):
+        code = "import sys,json; print(json.dumps({'file': 'a.mp3', 'title': json.load(sys.stdin)['url']}))"
+        original, created = asyncio.create_subprocess_exec, []
+
+        async def create(*args, **kwargs):
+            created.append(await original(sys.executable, '-c', code, **kwargs))
+            return created[-1]
+
+        provider = ProcessProvider()
+        with patch('player.catalog.asyncio.create_subprocess_exec', side_effect=create):
+            provider.warm()
+            provider.warm()
+            result = await provider.download(URL, Path('/unused'))
+            self.assertEqual(result[2], URL)
+            self.assertEqual(len(created), 1)
+            await provider.download(OTHER, Path('/unused'))
+            self.assertEqual(len(created), 2)
+            provider.warm()
+            await provider.close()
+            self.assertEqual(created[2].returncode, -signal.SIGKILL)
+            self.assertIsNone(provider.expiry)
 
 
 if __name__ == '__main__':

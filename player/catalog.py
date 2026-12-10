@@ -56,22 +56,71 @@ class MissingTopic(Exception):
 class ProcessProvider:
     def __init__(self):
         self.search_pool = ThreadPoolExecutor(2, thread_name_prefix="search")
+        self.standby, self.expiry, self.running = None, None, 0
 
-    async def _run(self, mode, payload, timeout):
-        process = await asyncio.create_subprocess_exec(
+    @staticmethod
+    async def _spawn(mode):
+        return await asyncio.create_subprocess_exec(
             sys.executable, "-m", "player.catalog", "worker", mode,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
         )
+
+    @staticmethod
+    async def _kill(process):
+        if process.returncode is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        await process.wait()
+
+    def warm(self):
+        """Start one worker early: its imports take seconds. It waits for a payload on stdin."""
+        if self.running >= 2:
+            return
+        if self.expiry:
+            self.expiry.cancel()
+        self.expiry = asyncio.get_running_loop().call_later(180, lambda: asyncio.ensure_future(self.close()))
+        if self.standby is None:
+            self.standby = asyncio.ensure_future(self._spawn("download"))
+
+    def _take_standby(self):
+        standby, self.standby = self.standby, None
+        if self.expiry:
+            self.expiry.cancel()
+            self.expiry = None
+        return standby
+
+    async def close(self):
+        standby = self._take_standby()
+        if standby:
+            try:
+                process = await standby
+            except OSError:
+                return
+            await self._kill(process)
+
+    async def _run(self, mode, payload, timeout):
+        self.running += 1
+        try:
+            return await self._communicate(mode, payload, timeout)
+        finally:
+            self.running -= 1
+
+    async def _communicate(self, mode, payload, timeout):
+        process = None
+        if mode == "download" and self.standby:
+            try:
+                process = await self._take_standby()
+            except OSError:
+                pass
+        if process is None or process.returncode is not None:
+            process = await self._spawn(mode)
         try:
             output, _ = await asyncio.wait_for(process.communicate(json.dumps(payload).encode()), timeout)
         except BaseException:
-            if process.returncode is None:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            await process.wait()
+            await self._kill(process)
             raise
         if process.returncode or len(output) > 1_000_000:
             raise PlayerError(502, "catalog_unavailable", "Не удалось получить музыку. Попробуйте позже.")
@@ -87,6 +136,7 @@ class ProcessProvider:
 
     async def search(self, query):
         # A child process would spend seconds importing yt-dlp before every search.
+        self.warm()
         songs, videos = await asyncio.gather(self._songs(query), self._videos(query), return_exceptions=True)
         if isinstance(songs, BaseException) and isinstance(videos, BaseException):
             raise PlayerError(502, "search_unavailable", "Не удалось выполнить поиск. Попробуйте позже.")
@@ -340,6 +390,9 @@ class CatalogService:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        close_provider = getattr(self.provider, "close", None)
+        if close_provider:
+            await close_provider()
 
 
 def worker(mode, payload):
@@ -347,13 +400,14 @@ def worker(mode, payload):
         raise ValueError("Unsupported operation")
     url = normalized_url(payload["url"])
     directory = Path(payload["directory"])
-    with bot.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}) as extractor:
-        preview = extractor.extract_info(url, download=False)
-    duration = preview.get("duration") if preview else None
-    if (not preview or preview.get("is_live") or preview.get("live_status") in {"is_live", "is_upcoming"}
-            or not isinstance(duration, (float, int)) or not 0 < duration <= MAX_DURATION):
-        raise UnsupportedTrack("Unsupported duration")
-    path, artist, title, cover = bot.download_media(url, "mp3", directory, "128")
+
+    def check(preview):
+        duration = preview.get("duration")
+        if (preview.get("is_live") or preview.get("live_status") in {"is_live", "is_upcoming"}
+                or not isinstance(duration, (float, int)) or not 0 < duration <= MAX_DURATION):
+            raise UnsupportedTrack("Unsupported duration")
+
+    path, artist, title, cover = bot.download_media(url, "mp3", directory, "128", check)
     if path.stat().st_size > MAX_MEDIA_BYTES:
         raise UnsupportedTrack("Unsupported size")
     return {"file": path.name, "artist": artist, "title": title, "cover": cover.name if cover else None}

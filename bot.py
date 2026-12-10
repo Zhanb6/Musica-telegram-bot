@@ -1472,9 +1472,12 @@ def display_filename(artist: str | None, title: str, media_type: str) -> str:
 
 
 def download_media(
-    url: str, media_type: str, directory: Path, quality: str | None = None,
+    url: str, media_type: str, directory: Path, quality: str | None = None, check=None,
 ) -> tuple[Path, str | None, str, Path | None]:
-    """Run blocking yt-dlp work in a worker thread; return the final media file."""
+    """Run blocking yt-dlp work in a worker thread; return the final media file.
+
+    check may reject the source by raising before anything is downloaded.
+    """
     quality = quality or DEFAULT_QUALITY[media_type]
     if quality not in QUALITY_OPTIONS[media_type]:
         raise ValueError("Неподдерживаемое качество файла.")
@@ -1499,9 +1502,12 @@ def download_media(
 
     with YoutubeDL(options) as downloader:
         preview = downloader.extract_info(url, download=False)
+        if check and preview:
+            check(preview)
         if not preview or preview.get("is_live") or preview.get("live_status") in {"is_live", "is_upcoming"}:
             raise ValueError("Прямые трансляции не поддерживаются.")
-        info = downloader.extract_info(url, download=True)
+        # Every extraction costs seconds, so reuse this one.
+        info = downloader.process_ie_result(preview, download=True)
 
     if not info:
         raise ValueError("Не удалось получить видео.")
