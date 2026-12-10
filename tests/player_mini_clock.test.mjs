@@ -10,7 +10,7 @@ const clock = source.slice(source.indexOf('function clock('), source.indexOf('\n
 test('mini clock and thin progress use local media position, seek target and unknown duration correctly', () => {
   const nodes = new Map(); const $ = id => { if (!nodes.has(id)) nodes.set(id, { style: {}, setAttribute() {} }); return nodes.get(id); };
   const state = { audio: { duration: 198, currentTime: 42 }, current: {}, seeking: false, seekTarget: null };
-  const context = vm.createContext({ state, $, renderFullProgress() {} });
+  const context = vm.createContext({ state, $, renderFullProgress() {}, playbackPosition: () => state.audio.currentTime });
   vm.runInContext(clock + consumer, context); context.renderProgress();
   assert.equal($('mini-time').textContent, '0:42 / 3:18'); assert.ok(Math.abs(parseFloat($('mini-progress-fill').style.width) - 21.2121) < .01);
   state.seeking = true; state.seekTarget = 100; context.renderProgress(); assert.equal($('mini-time').textContent, '1:40 / 3:18');

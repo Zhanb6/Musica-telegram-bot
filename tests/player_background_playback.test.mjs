@@ -108,3 +108,33 @@ test('playing warms the next song once and broken songs are skipped only in unat
   for (let i = 0; i < 10; i++) { audio.error = { code: 4 }; audio.emit('error'); }
   assert.equal(f.reporters.length - started, 3);
 });
+
+test('a media reset caused by another sound keeps the position, a real seek to the start does not', () => {
+  const f = fixture(); f.context.playTrack(f.tracks[0]); const audio = f.state.audio;
+  audio.emit('playing'); audio.currentTime = 42; audio.emit('timeupdate');
+  audio.currentTime = 0; audio.pause(); assert.equal(f.context.playbackPosition(), 42);
+  audio.emit('timeupdate'); assert.equal(audio.currentTime, 42);
+  audio.currentTime = 0; audio.emit('loadedmetadata'); assert.equal(audio.currentTime, 42);
+  audio.currentTime = 0; audio.emit('seeking'); audio.emit('timeupdate'); audio.emit('seeked'); assert.equal(audio.currentTime, 0);
+  f.context.playTrack(f.tracks[2]); audio.emit('loadedmetadata'); assert.equal(audio.currentTime, 0);
+});
+
+test('a live WebKit clock that advances between reads never makes the player seek', () => {
+  const f = fixture(); f.context.playTrack(f.tracks[0]); const audio = f.state.audio; let clock = 10, seeks = 0;
+  Object.defineProperty(audio, 'currentTime', { get: () => clock += .001, set: () => seeks++ });
+  audio.emit('loadedmetadata'); audio.emit('playing'); for (let i = 0; i < 20; i++) audio.emit('timeupdate');
+  assert.equal(seeks, 0);
+});
+
+test('a reopened player restores the song paused at its position without touching the queue', async () => {
+  const { ownedResume } = await import('../player/static/resume.mjs');
+  const f = fixture(); Object.assign(f.context, { ownedResume }); let saves = 0; f.context.savePreferences = () => saves++;
+  vm.runInContext(section('function restoreListening(', '\nfunction renderTrackFailure('), f.context);
+  f.state.resume = { track_id: 'c', position: 30, duration: 70 };
+  f.context.restoreListening(); const audio = f.state.audio;
+  assert.equal(audio.plays, 0); assert.equal(saves, 0); assert.equal(f.state.preferences.contextTrack, 'a');
+  assert.equal(f.state.current.id, 'c'); assert.equal(f.state.current.duration_seconds, 70);
+  assert.equal(f.context.playbackPosition(), 30); assert.equal(f.statuses.at(-1), 'Пауза');
+  f.context.togglePlay(); audio.emit('loadedmetadata'); assert.equal(audio.currentTime, 30); assert.equal(audio.plays, 1);
+  f.state.resume = { track_id: 'b', position: 5 }; f.context.restoreListening(); assert.equal(f.state.current.id, 'c');
+});

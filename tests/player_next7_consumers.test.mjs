@@ -60,7 +60,7 @@ test('Same-owner reauthentication restores paused mini controls and explicit Pla
     renderSearchRecents() {}, renderDiscover() {}, readResume: () => null, renderPreferences() {}, renderLibrary() {}, renderPlaybackState() {}, measurePlayer() {},
     noteMusicSelection() {}, retryTrack: track => { assert.equal(track, state.current); rebuilt++; }, notice() {},
   });
-  vm.runInContext(section('async function initialize(', '\nasync function connectPlayerState(') + section('function togglePlay(', '\nfunction openFullPlayer('), context);
+  vm.runInContext(section('async function initialize(', '\nasync function connectPlayerState(') + 'function restoreListening() {}' + section('function togglePlay(', '\nfunction openFullPlayer('), context);
   await context.initialize(); assert.equal(state.csrf, 'new'); assert.equal(audio.paused, true); assert.equal(plays, 0); assert.equal($('now-playing').hidden, false);
   context.togglePlay(); assert.equal(rebuilt, 1); assert.equal(plays, 0);
 });
@@ -151,7 +151,7 @@ test('idle resume flush preserves real activity time; explicit playing, paused s
   const tracks = [{ id: 'a', duration_seconds: 100 }, { id: 'b', duration_seconds: 100 }];
   const state = { userId: '777', hasPlayedCurrent: true, current: tracks[0], tracks, audio: { currentTime: 10, duration: 100, paused: true, ended: false }, localResume: { track_id: 'a', position: 10, duration: 100, completed: false, updated_at: '2026-11-29T12:00:00Z' } };
   class FixedDate extends Date { constructor(...args) { super(...(args.length ? args : ['2026-11-29T14:00:00Z'])); } }
-  const context = vm.createContext({ state, Date: FixedDate, writeResume() {}, searchStorage: () => null, ownedResume });
+  const context = vm.createContext({ state, Date: FixedDate, writeResume() {}, searchStorage: () => null, ownedResume, playbackPosition: () => state.audio.currentTime });
   vm.runInContext(section('function recordResume(', '\nfunction renderContinue('), context);
   const remote = { track_id: 'b', position: 50, updated_at: '2026-11-29T13:00:00Z' };
   for (let i = 0; i < 3; i++) context.recordResume(true);
@@ -174,6 +174,6 @@ for (const child of ['history', 'mix']) test(`new-owner initialization removes p
     recordResume() {}, cancelRecognition() {}, closeSheet() {}, measurePlayer() {}, syncSystemMedia() {}, noteMusicSelection() {},
     request: async path => path === '/api/auth' ? { csrf: 'new', user: { id: 333 } } : path === '/api/favorites' ? { track_ids: [] } : { playlists: [] }, refreshLibrary: async () => { state.tracks = []; return true; }, restorePreferences() {}, connectPlayerState: async () => {}, readSearchRecents: () => [], searchStorage: () => null, renderSearchRecents() {}, renderDiscover() {}, readResume: () => null, renderPreferences() {}, renderLibrary() {}, renderPlaybackState() {}, renderPlaylists() {}, renderHistory() {}, renderMix() {}, syncBackButton() {}, scrollPageTo() {},
   });
-  vm.runInContext(section('function authFailed(', '\nasync function request(') + section('function resetOwnerPresentation(', '\nasync function connectPlayerState(') + section('function switchTab(', '\nfunction updateTelegramInsets('), context);
+  vm.runInContext(section('function authFailed(', '\nasync function request(') + section('function resetOwnerPresentation(', '\nasync function connectPlayerState(') + 'function restoreListening() {}' + section('function switchTab(', '\nfunction updateTelegramInsets('), context);
   context.authFailed('expired'); await context.initialize(); assert.equal(state.userId, '333'); assert.equal(revealed, true); assert.equal(state.tab, 'library'); assert.equal(state.libraryChild, null); assert.equal($('library-view').hidden, false); assert.equal($('playlist-list').textContent, ''); assert.equal($('track-rankings').textContent, ''); assert.equal(state.selectedArtist, null); assert.equal(state.selectedPlaylist, null); assert.equal(state.onlyFavorites, false); assert.equal(state.statsRequest, 5);
 });

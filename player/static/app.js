@@ -339,15 +339,15 @@ function renderProgress() {
   const audio = state.audio;
   if (!audio) return;
   const duration = Number.isFinite(audio.duration) ? audio.duration : state.current?.duration_seconds || 0;
-  const position = Math.max(0, Number(state.seeking && state.seekTarget !== null ? state.seekTarget : audio.currentTime) || 0);
+  const position = Math.max(0, Number(state.seeking && state.seekTarget !== null ? state.seekTarget : playbackPosition()) || 0);
   $('elapsed').textContent = clock(position);
   $('duration').textContent = duration > 0 ? clock(duration) : '—:—';
   $('mini-time').textContent = `${clock(position)} / ${duration > 0 ? clock(duration) : '—:—'}`;
   $('mini-progress-fill').style.width = `${duration > 0 ? Math.min(100, Math.max(0, position / duration * 100)) : 0}%`;
   $('seek').disabled = !(duration > 0);
   $('seek').max = String(duration || 100);
-  if (!state.seeking) $('seek').value = String(audio.currentTime || 0);
-  $('seek').setAttribute('aria-valuetext', `${clock(audio.currentTime)} из ${clock(duration)}`);
+  if (!state.seeking) $('seek').value = String(position);
+  $('seek').setAttribute('aria-valuetext', `${clock(position)} из ${clock(duration)}`);
   renderFullProgress();
 }
 
@@ -368,13 +368,20 @@ function retireAudio() {
   if (!state.audio) return;
   recordResume(true);
   state.reporter?.sample(state.audio.currentTime, state.audio.playbackRate);
-  state.reporter?.close(state.audio.currentTime);
+  state.reporter?.close(playbackPosition());
   state.detachAudio?.();
   state.finishPlayback = null;
   // Keep the user-activated element attached; replacing it loses WebKit's per-element playback grant.
 }
 
-function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0) {
+// Another sound in Telegram can make the system reset the media element to zero without a seek.
+function playbackPosition() {
+  const audio = state.audio, position = Math.max(0, Number(audio?.currentTime) || 0);
+  const lost = audio && position < .5 && state.mediaLastPosition > 3 && !audio.ended && !audio.seeking;
+  return lost ? state.mediaLastPosition : position;
+}
+
+function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0, { autoplay = true } = {}) {
   if (!state.csrf || track.supported === false) return;
   retireAudio();
   state.autoStarted = false;
@@ -385,8 +392,10 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
   state.current = track; state.hasPlayedCurrent = false; state.mediaLastPosition = Math.max(0, Number(startPosition) || 0); state.trackErrors.delete(track.id);
   if (state.previewFollowsCurrent) state.preview = track;
   state.currentFromQueue = fromQueue;
-  if (!fromQueue) state.preferences.contextTrack = track.id;
-  savePreferences();
+  if (autoplay) {
+    if (!fromQueue) state.preferences.contextTrack = track.id;
+    savePreferences();
+  }
   state.seeking = false; state.seekTarget = null;
   const audio = state.audio || document.createElement('audio');
   const attached = audio === state.audio;
@@ -427,17 +436,24 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
     renderPlaybackState();
   });
   listen('ratechange', () => reporter.sample(audio.currentTime, audio.playbackRate));
-  listen('timeupdate', () => { state.mediaLastPosition = audio.currentTime; reporter.sample(audio.currentTime, audio.playbackRate); renderProgress(); recordResume(); });
+  listen('timeupdate', () => {
+    // WebKit advances currentTime between reads, so compare with a margin.
+    const position = playbackPosition();
+    if (position > audio.currentTime + 1) { audio.currentTime = position; return; }
+    state.mediaLastPosition = audio.currentTime; reporter.sample(audio.currentTime, audio.playbackRate); renderProgress(); recordResume();
+  });
   listen('loadedmetadata', () => {
     if (audio.readyState < 1) return;
-    if (startPosition > 0) { audio.currentTime = Number.isFinite(audio.duration) ? Math.min(startPosition, Math.max(0, audio.duration - .1)) : startPosition; startPosition = 0; }
+    const target = startPosition > 0 ? startPosition : playbackPosition();
+    if (target > audio.currentTime + .5) audio.currentTime = Number.isFinite(audio.duration) ? Math.min(target, Math.max(0, audio.duration - .1)) : target;
+    startPosition = 0;
     state.mediaLastPosition = audio.currentTime; renderProgress(); measurePlayer();
   });
   listen('pause', () => {
     if (!audio.paused) return;
     if (!audio.ended) state.allowAutoAdvance = false;
     reporter.sample(audio.currentTime, audio.playbackRate);
-    reporter.transition('pause', audio.currentTime);
+    reporter.transition('pause', playbackPosition());
     recordResume(true, audio.ended);
     setPlayerStatus(audio.ended ? 'Конец песни' : 'Пауза');
     renderPlaybackState(); renderProgress();
@@ -445,7 +461,7 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
   for (const event of ['waiting', 'stalled']) listen(event, () => {
     if (event === 'stalled' && audio.readyState >= 3) return;
     reporter.sample(audio.currentTime, audio.playbackRate);
-    reporter.transition('buffering', audio.currentTime);
+    reporter.transition('buffering', playbackPosition());
     setPlayerStatus('Загрузка…', true);
   });
   listen('seeking', () => {
@@ -474,7 +490,7 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
   listen('error', () => {
     if (!audio.error) return;
     state.allowAutoAdvance = false;
-    reporter.transition('buffering', audio.currentTime);
+    reporter.transition('buffering', playbackPosition());
     failTrack(track, audio.error);
     renderPlaybackState();
     // Unattended playback skips a few broken songs; a song chosen by hand shows its error.
@@ -483,7 +499,7 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
     }
   });
   // Start the native media pipeline synchronously, before library/queue paint work.
-  const starting = audio.play();
+  const starting = autoplay ? audio.play() : null;
   refreshQueueView();
   $('player-title').textContent = track.title;
   $('player-artist').textContent = track.performer || track.artist;
@@ -494,12 +510,12 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
   const limit = state.contextLimitNotice;
   if (limit && limit.intent === state.musicIntent) { notice(limit.message); limit.intent = null; }
   renderContextLimitNotice();
-  setPlayerStatus('Загрузка аудио…', true);
+  if (autoplay) setPlayerStatus('Загрузка аудио…', true); else setPlayerStatus('Пауза');
   renderPlaybackState();
   renderProgress();
   measurePlayer();
   // Keep play() in the original user gesture for iOS webviews.
-  starting.catch(error => {
+  starting?.catch(error => {
     if (!currentReport() || error.name === 'AbortError') return;
     failTrack(track, error);
     setPlayerStatus('Нажми воспроизведение');
@@ -542,7 +558,7 @@ function openFullPlayer(track, context = state.filtered) {
 function updateTrackDetails() {
   const track = state.preview;
   if (!track) return;
-  const preview = previewPlayback(track, state.current, state.audio);
+  const preview = previewPlayback(track, state.current, state.audio, playbackPosition());
   const changed = $('detail-title').dataset.trackId !== track.id;
   $('detail-title').dataset.trackId = track.id;
   if ($('detail-title').textContent !== track.title) $('detail-title').textContent = track.title;
@@ -568,7 +584,7 @@ function updateTrackDetails() {
 
 function renderFullProgress() {
   if (!state.preview) return;
-  const preview = previewPlayback(state.preview, state.current, state.audio);
+  const preview = previewPlayback(state.preview, state.current, state.audio, playbackPosition());
   $('full-elapsed').textContent = clock(preview.isCurrent && state.seeking && state.seekTarget !== null ? state.seekTarget : preview.position);
   $('full-duration').textContent = clock(preview.duration);
   $('full-seek').disabled = !preview.canSeek;
@@ -833,6 +849,7 @@ async function initialize() {
     if (ownerChanged) { renderHistory(); renderMix(); renderPlaylists(); switchTab('library', { root: true }); }
     $('gate').hidden = true;
     $('app').hidden = false;
+    restoreListening();
     $('now-playing').hidden = !state.audio || !state.current;
     renderLibrary(); renderPlaybackState(); measurePlayer();
   } catch (error) {
@@ -885,7 +902,7 @@ function renderContextLimitNotice() {
 
 function recordResume(force = false, completed = false, activity = false) {
   if (!state.hasPlayedCurrent || !state.current || !state.audio || !state.userId) return;
-  const position = Math.max(0, Number(state.audio.currentTime) || state.mediaLastPosition || 0);
+  const position = playbackPosition() || state.mediaLastPosition || 0;
   const duration = Number.isFinite(state.audio.duration) && state.audio.duration > 0 ? state.audio.duration : state.current.duration_seconds || null;
   const previous = state.localResume;
   const ended = completed || state.audio.ended === true;
@@ -913,6 +930,13 @@ function continueListening() {
   const track = state.tracks.find(track => track.id === resume.track_id); noteMusicSelection();
   const fromQueue = state.preferences.contextTrack !== track.id;
   playTrack(track, fromQueue, null, resume.position);
+}
+
+// A reopened player shows the interrupted song paused where it stopped.
+function restoreListening() {
+  const resume = ownedResume(state.resume, state.tracks); if (!resume || state.audio) return;
+  const track = state.tracks.find(track => track.id === resume.track_id);
+  playTrack({ ...track, duration_seconds: track.duration_seconds || resume.duration }, state.preferences.contextTrack !== track.id, null, resume.position, { autoplay: false });
 }
 
 function renderTrackFailure() {
@@ -963,7 +987,7 @@ function retryTrack(track = state.current) {
   if (track.supported === false) { notice(track.reason || 'Этот файл недоступен в плеере.'); return; }
   const failure = state.trackErrors.get(track.id);
   if (failure?.kind === 'policy' && state.current?.id === track.id && state.audio && !state.audio.error && !state.reporter?.disabled) { state.trackErrors.delete(track.id); togglePlay(); renderTrackFailure(); return; }
-  const position = state.current?.id === track.id ? failure?.position ?? state.audio?.currentTime ?? 0 : failure?.position || 0;
+  const position = state.current?.id === track.id ? failure?.position ?? playbackPosition() : failure?.position || 0;
   const fromQueue = state.current?.id === track.id ? state.currentFromQueue : false;
   playTrack(track, fromQueue, null, position);
 }
@@ -1932,7 +1956,7 @@ window.addEventListener('pagehide', () => {
   transport.keepalive = true;
   if (state.audio) {
     state.reporter?.sample(state.audio.currentTime, state.audio.playbackRate);
-    if (state.audio.paused || state.audio.ended) state.reporter?.transition('pause', state.audio.currentTime);
+    if (state.audio.paused || state.audio.ended) state.reporter?.transition('pause', playbackPosition());
     else state.reporter?.progress();
   }
 });
