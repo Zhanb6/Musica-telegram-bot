@@ -164,6 +164,7 @@ def search_youtube(query: str) -> list[tuple[str, str, str, int | None]]:
         "extract_flat": "in_playlist",
         "skip_download": True,
         "noplaylist": False,
+        "socket_timeout": 10,
     }
     with YoutubeDL(options) as downloader:
         info = downloader.extract_info(f"ytsearch{SEARCH_RESULT_LIMIT}:{query}", download=False)

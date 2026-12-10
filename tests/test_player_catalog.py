@@ -190,6 +190,34 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
                 await self.service.add(42, url)
         self.assertEqual(normalized_url('https://youtu.be/abcdefghijk?t=10'), URL)
 
+    async def test_search_marks_same_song_saved_from_another_video(self):
+        bot.record_sent_track(42, URL, 'Artist', 'Song', self.db, file_id='existing')
+        self.provider.search = AsyncMock(return_value=[
+            {'url': OTHER, 'title': 'Song', 'artist': 'Artist', 'duration_seconds': 180}])
+        owner = (await self.service.search(42, 'Artist'))[0]
+        self.assertEqual((owner['id'], owner['in_library']), ('abcdefghijk', True))
+        stranger = (await self.service.search(99, 'Artist'))[0]
+        self.assertEqual((stranger['id'], stranger['in_library']), ('lmnopqrstuv', False))
+
+    async def test_provider_survives_failure_of_one_source(self):
+        provider = ProcessProvider()
+        song = {'url': URL, 'title': 'Song', 'artist': 'Artist', 'duration_seconds': 180}
+        video = (OTHER, 'Artist - Other', 'artist|other', 200)
+        with patch('player.catalog.search_songs', AsyncMock(return_value=[song])), \
+                patch('player.catalog.bot.search_youtube', return_value=[video]):
+            self.assertEqual([r['url'] for r in await provider.search('Artist')], [URL, OTHER])
+        with patch('player.catalog.search_songs', AsyncMock(side_effect=OSError)), \
+                patch('player.catalog.bot.search_youtube', return_value=[video]):
+            self.assertEqual([r['url'] for r in await provider.search('Artist')], [OTHER])
+        with patch('player.catalog.search_songs', AsyncMock(return_value=[song])), \
+                patch('player.catalog.bot.search_youtube', side_effect=OSError):
+            self.assertEqual([r['url'] for r in await provider.search('Artist')], [URL])
+        with patch('player.catalog.search_songs', AsyncMock(side_effect=OSError)), \
+                patch('player.catalog.bot.search_youtube', side_effect=OSError):
+            with self.assertRaises(PlayerError) as error:
+                await provider.search('Artist')
+            self.assertEqual(error.exception.code, 'search_unavailable')
+
     async def test_search_concurrency_and_close_cancellation(self):
         gate = asyncio.Event()
         async def search(query):

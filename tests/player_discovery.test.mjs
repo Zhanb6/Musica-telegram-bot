@@ -33,6 +33,10 @@ test('video identity normalizes link variants and rejects playlist-only, foreign
 test('local search matches all words across title and performer without mutating tracks', () => {
   const tracks = [{ id: 'one', title: 'Song title', artist: 'Artist', performer: 'Guest' }, { id: 'two', title: 'Other', artist: 'Artist' }];
   assert.deepEqual(extras.localSearchTracks(tracks, 'GUEST song').map(t => t.id), ['one']);
+  const miyagi = [{ id: 'm', title: 'Captain', artist: 'Miyagi' }, { id: 'h', title: 'Captain', artist: 'Miyagi', hidden: true }];
+  for (const query of ['miyagi captain', 'Captain Miyagi', 'мияги', 'capt']) assert.deepEqual(extras.localSearchTracks(miyagi, query).map(t => t.id), ['m']);
+  assert.deepEqual(extras.localSearchTracks(miyagi, 'yagi'), []);
+  assert.equal(extras.matchesSearch({ title: 'Ёлка', artist: 'Хабиб' }, 'habib елка'), true);
   assert.deepEqual(extras.localSearchTracks(tracks, 'a'), []); assert.equal(tracks.length, 2);
 });
 

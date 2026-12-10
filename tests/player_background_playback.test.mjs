@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { matchesSearch } from '../player/static/discovery.mjs';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
@@ -85,7 +86,7 @@ test('unchanged filtered rows retain DOM/context, changed order and new-owner me
   const $ = id => { if (!nodes.has(id)) nodes.set(id, new Node()); return nodes.get(id); };
   const tracks = [{ id: 'a', title: 'SongZ', artist: 'Artist' }, { id: 'b', title: 'SongA', artist: 'Artist' }]; let creates = 0;
   const state = { tab: 'library', tracks, preferences: { sort: 'recent' }, artistTopics: new Map(), favorites: new Set(), selectedArtist: null };
-  const context = vm.createContext({ state, $, document: { createDocumentFragment: () => new Node(), createTextNode: text => ({ text }) }, groupArtists: () => [], trackRow: (track, queue) => { creates++; return { track, ids: queue.map(t => t.id) }; }, icon: () => ({}), plural: () => '', syncBackButton() {}, renderCollectionHeader() {} });
+  const context = vm.createContext({ state, $, document: { createDocumentFragment: () => new Node(), createTextNode: text => ({ text }) }, groupArtists: () => [], trackRow: (track, queue) => { creates++; return { track, ids: queue.map(t => t.id) }; }, icon: () => ({}), plural: () => '', syncBackButton() {}, renderCollectionHeader() {}, matchesSearch });
   vm.runInContext(section('function renderLibrary(', '\nfunction renderCollectionHeader('), context);
   context.renderLibrary(); const first = $('track-list').children[0]; $('search').value = 'Song'; context.renderLibrary(); assert.equal(creates, 2); assert.equal($('track-list').children[0], first);
   state.preferences.sort = 'title'; context.renderLibrary(); assert.equal(creates, 4); assert.deepEqual(Array.from($('track-list').children[0].ids), ['b', 'a']);

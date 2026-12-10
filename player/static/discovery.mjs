@@ -26,14 +26,23 @@ export function discoveryIdentity(value) {
   } catch { return null; }
 }
 
+const LETTERS = { ё: 'e', ж: 'j', х: 'h', ц: 'ts', ч: 'kh', ш: 'sh', щ: 'sh', ъ: '', ь: '', ю: 'iu', я: 'ia', y: 'i', q: 'k', c: 'k', w: 'v', x: 'ks' };
+[...'абвгдезийклмнопрстуфыэіқңғәөұүһ'].forEach((letter, index) => { LETTERS[letter] = 'abvgdeziiklmnoprstufieikngaouuh'[index]; });
+
+// Lowercase words with Cyrillic and Latin spellings folded together.
+function searchWords(value) {
+  const text = value.normalize('NFC').toLocaleLowerCase('ru').replaceAll('ph', 'f').replaceAll('zh', 'j');
+  return [...text].map(letter => LETTERS[letter] ?? letter).join('').match(/[\p{L}\p{N}]+/gu) || [];
+}
+
+export function matchesSearch(track, query) {
+  const text = searchWords(`${track.title} ${track.artist} ${track.performer || ''}`);
+  return searchWords(query).every(word => text.some(candidate => candidate.startsWith(word)));
+}
+
 export function localSearchTracks(tracks, query) {
-  const words = query.trim().toLocaleLowerCase('ru').split(/\s+/).filter(Boolean);
-  if (query.trim().length < 2 || !words.length) return [];
-  return tracks.filter(track => {
-    if (track.hidden === true) return false;
-    const text = `${track.title} ${track.artist} ${track.performer || ''}`.toLocaleLowerCase('ru');
-    return words.every(word => text.includes(word));
-  });
+  if (query.trim().length < 2 || !searchWords(query).length) return [];
+  return tracks.filter(track => track.hidden !== true && matchesSearch(track, query));
 }
 
 function recentSearches(value) {

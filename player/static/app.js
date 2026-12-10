@@ -11,7 +11,7 @@ import { PlaybackReporter, SerialTransport, scopedTransport } from './telemetry.
 import { previewPlayback } from './preview.mjs';
 import { keyboardViewport, keyboardEditorFrame } from './viewport.mjs';
 import { libraryTracks, groupArtists, ownedArtistTopics } from './library.mjs';
-import { discoveryTarget, discoveryIdentity, localSearchTracks, readSearchRecents, rememberSearch } from './discovery.mjs';
+import { discoveryTarget, discoveryIdentity, localSearchTracks, matchesSearch, readSearchRecents, rememberSearch } from './discovery.mjs';
 import { PREFERENCE_LIMIT, validatePreferences, nextPlayback, consumeQueuedRequest, queueRequestIsCurrent, shuffledQueue, upcomingPlayback } from './preferences.mjs';
 
 const $ = id => document.getElementById(id);
@@ -183,13 +183,13 @@ function trackRow(track, queue = state.filtered, playlistId = null, preserveOrde
 }
 
 function renderLibrary() {
-  const search = $('search').value.trim().toLocaleLowerCase('ru');
+  const search = $('search').value.trim();
   const artist = $('artist-filter').value;
   state.filtered = state.tracks.filter(track => (
     (state.onlyHidden ? track.hidden === true : track.hidden !== true)
     && (!artist || track.artist === artist)
     && (!state.onlyFavorites || state.favorites.has(track.id))
-    && (!search || `${track.title} ${track.artist} ${track.performer || ''}`.toLocaleLowerCase('ru').includes(search))
+    && (!search || matchesSearch(track, search))
   ));
   if (state.preferences.sort === 'recent') {
     state.filtered.sort((a, b) => (Date.parse(b.added_at) || 0) - (Date.parse(a.added_at) || 0));

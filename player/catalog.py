@@ -1,27 +1,32 @@
-"""Bounded private-library search and imports; blocking extractors run in child processes."""
+"""Bounded private-library search and imports; downloads run in child processes."""
 
 import asyncio
 import json
+import logging
 import os
 import secrets
 import signal
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
+import aiohttp
 import bot
 from telegram import Bot
 from telegram.error import BadRequest
 
 from .media import MAX_MEDIA_BYTES
+from .music_search import merge, search_songs
 from .store import PlayerError, Store
 
 
 MAX_DURATION = 1200
+LOG = logging.getLogger(__name__)
 
 
 class UnsupportedTrack(ValueError):
@@ -48,6 +53,9 @@ class MissingTopic(Exception):
 
 
 class ProcessProvider:
+    def __init__(self):
+        self.search_pool = ThreadPoolExecutor(2, thread_name_prefix="search")
+
     async def _run(self, mode, payload, timeout):
         process = await asyncio.create_subprocess_exec(
             sys.executable, "-m", "player.catalog", "worker", mode,
@@ -77,7 +85,24 @@ class ProcessProvider:
         return result
 
     async def search(self, query):
-        return await self._run("search", {"query": query}, 35)
+        # A child process would spend seconds importing yt-dlp before every search.
+        songs, videos = await asyncio.gather(self._songs(query), self._videos(query), return_exceptions=True)
+        if isinstance(songs, BaseException) and isinstance(videos, BaseException):
+            raise PlayerError(502, "search_unavailable", "Не удалось выполнить поиск. Попробуйте позже.")
+        for name, result in (("Song", songs), ("Video", videos)):
+            if isinstance(result, BaseException):
+                LOG.warning("%s search failed: %s", name, type(result).__name__)
+        return merge(query, [] if isinstance(songs, BaseException) else songs,
+                     [] if isinstance(videos, BaseException) else videos, MAX_DURATION)
+
+    async def _songs(self, query):
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
+            return await search_songs(session, query)
+
+    async def _videos(self, query):
+        work = asyncio.get_running_loop().run_in_executor(self.search_pool, bot.search_youtube, query)
+        return [{"url": url, "title": label, "artist": "", "key": key, "duration_seconds": duration}
+                for url, label, key, duration in await asyncio.wait_for(work, 12)]
 
     async def download(self, url, directory):
         result = await self._run("download", {"url": url, "directory": str(directory)}, 180)
@@ -173,6 +198,14 @@ class CatalogService:
         return {key: (dict(value) if isinstance(value, dict) else value) for key, value in job.items()
                 if key in {"id", "status", "stage", "message", "track_id", "error"}}
 
+    def _owned(self, user_id):
+        owned = {}
+        for track in self.store.tracks(user_id):
+            owned.setdefault(bot.song_key(track["performer"], track["title"]), track["id"])
+            owned[track["id"]] = track["id"]
+        owned.pop("", None)
+        return owned
+
     def _existing(self, user_id, identity, key=""):
         with closing(self.store.connect()) as db:
             rows = db.execute("SELECT video_id,song_key,artist,title FROM sent_tracks WHERE chat_id=? AND audio_file_id IS NOT NULL AND audio_file_id!=''", (user_id,)).fetchall()
@@ -190,17 +223,21 @@ class CatalogService:
         self.searches.add((task, user_id))
         try:
             entries = await asyncio.wait_for(self.provider.search(query.strip()), 40)
-            owned = {track["id"] for track in await asyncio.to_thread(self.store.tracks, user_id)}
+            owned = await asyncio.to_thread(self._owned, user_id)
             results, seen = [], set()
             for entry in entries[:10]:
                 url = normalized_url(entry["url"])
                 identity = video_id(url)
+                key = entry.get("key") or bot.song_key(entry.get("artist"), str(entry.get("title") or ""))
+                saved = owned.get(identity) or owned.get(key)
+                if saved:  # The same song may be saved from another video.
+                    identity, url = saved, f"https://www.youtube.com/watch?v={saved}"
                 if identity in seen:
                     continue
                 seen.add(identity)
                 results.append({"id": identity, "url": url, "title": str(entry.get("title") or identity)[:500],
                                 "artist": str(entry.get("artist") or "")[:256],
-                                "duration_seconds": entry.get("duration_seconds"), "in_library": identity in owned})
+                                "duration_seconds": entry.get("duration_seconds"), "in_library": bool(saved)})
             return results
         except asyncio.CancelledError:
             raise
@@ -305,9 +342,6 @@ class CatalogService:
 
 
 def worker(mode, payload):
-    if mode == "search":
-        return [{"url": url, "title": label, "artist": "", "duration_seconds": duration}
-                for url, label, _, duration in bot.search_youtube(payload["query"])]
     if mode != "download":
         raise ValueError("Unsupported operation")
     url = normalized_url(payload["url"])
