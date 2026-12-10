@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import bot
 from telegram import Bot
+from telegram.error import BadRequest
 
 from .media import MAX_MEDIA_BYTES
 from .store import PlayerError, Store
@@ -38,6 +39,12 @@ def normalized_url(value):
 
 def video_id(url):
     return parse_qs(urlsplit(url).query)["v"][0]
+
+
+class MissingTopic(Exception):
+    def __init__(self, thread):
+        super().__init__("Telegram topic was deleted")
+        self.thread = thread
 
 
 class ProcessProvider:
@@ -83,6 +90,13 @@ class TelegramUploader:
         self.token, self.db_path = token, db_path
 
     async def upload(self, user_id, url, path, artist, title, cover):
+        try:
+            return await self._upload(user_id, path, artist, title, cover)
+        except MissingTopic as exc:
+            bot.forget_topic(user_id, exc.thread, self.db_path)
+            return await self._upload(user_id, path, artist, title, cover)
+
+    async def _upload(self, user_id, path, artist, title, cover):
         async with Bot(self.token) as client:
             thread = None
             me = await client.get_me()
@@ -95,19 +109,24 @@ class TelegramUploader:
                     misc=count + 1 < bot.ARTIST_TOPIC_THRESHOLD, db_path=self.db_path,
                 )
             target = {"message_thread_id": thread} if thread is not None else {}
-            with path.open("rb") as audio:
-                if cover:
-                    with cover.open("rb") as thumbnail:
+            try:
+                with path.open("rb") as audio:
+                    if cover:
+                        with cover.open("rb") as thumbnail:
+                            sent = await client.send_audio(
+                                chat_id=user_id, audio=audio, performer=artist, title=title,
+                                filename=bot.display_filename(artist, title, "mp3"), thumbnail=thumbnail,
+                                read_timeout=60, write_timeout=90, **target,
+                            )
+                    else:
                         sent = await client.send_audio(
                             chat_id=user_id, audio=audio, performer=artist, title=title,
-                            filename=bot.display_filename(artist, title, "mp3"), thumbnail=thumbnail,
-                            write_timeout=90, **target,
+                            filename=bot.display_filename(artist, title, "mp3"), read_timeout=60, write_timeout=90, **target,
                         )
-                else:
-                    sent = await client.send_audio(
-                        chat_id=user_id, audio=audio, performer=artist, title=title,
-                        filename=bot.display_filename(artist, title, "mp3"), write_timeout=90, **target,
-                    )
+            except BadRequest as exc:
+                if thread is None or not bot.missing_topic(exc):
+                    raise
+                raise MissingTopic(thread) from exc
         if not sent.audio or not sent.audio.file_id:
             raise PlayerError(502, "upload_failed", "Telegram не подтвердил сохранение песни.")
         return {"audio_file_id": sent.audio.file_id, "message_id": sent.message_id, "message_thread_id": thread}

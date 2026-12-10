@@ -482,7 +482,7 @@ def song_key(artist: str | None, title: str) -> str:
         "", title, flags=re.IGNORECASE,
     )
     title = re.sub(r"\s+(?:official\s+)?(?:music\s+)?(?:video|audio|lyrics?|visualizer)\s*$", "", title)
-    title = re.sub(r"\s*(?:\(|\[)?\s*(?:feat\.?|ft\.?|featuring)\s+[^\])]+[\])]?$", "", title)
+    title = re.sub(r"\s*(?:\(|\[)?\s*\b(?:feat\.?|ft\.?|featuring)\s+[^\])]+[\])]?$", "", title)
     artist_part = re.sub(r"[^\w]+", " ", artist).strip()
     title_part = re.sub(r"[^\w]+", " ", title).strip()
     return f"{artist_part}|{title_part}" if artist_part and title_part else ""
@@ -662,10 +662,13 @@ def delete_retry_batch(job_id: str, db_path: Path = HISTORY_DB) -> None:
             connection.execute("DELETE FROM retry_batches WHERE job_id = ?", (job_id,))
 
 
-def sent_tracks(chat_id: int, db_path: Path = HISTORY_DB) -> tuple[set[str], set[str]]:
+def sent_tracks(
+    chat_id: int, db_path: Path = HISTORY_DB, *, ignore_video_only: bool = False,
+) -> tuple[set[str], set[str]]:
+    condition = " AND (video_file_id IS NULL OR audio_file_id IS NOT NULL)" if ignore_video_only else ""
     with closing(history_connection(db_path)) as connection:
         rows = connection.execute(
-            "SELECT video_id, song_key, artist, title FROM sent_tracks WHERE chat_id = ?", (chat_id,)
+            "SELECT video_id, song_key, artist, title FROM sent_tracks WHERE chat_id = ?" + condition, (chat_id,)
         ).fetchall()
     keys = {song_key(row[2], row[3]) for row in rows if row[2] and row[3]}
     keys.update(row[1] for row in rows if row[1])
@@ -712,8 +715,8 @@ def filter_sent_tracks_explained(
     return available, reasons
 
 
-def already_sent(chat_id: int, url: str, key: str = "") -> bool:
-    video_ids, song_keys = sent_tracks(chat_id)
+def already_sent(chat_id: int, url: str, key: str = "", media_type: str | None = None) -> bool:
+    video_ids, song_keys = sent_tracks(chat_id, ignore_video_only=media_type == "mp3")
     video_id = parse_qs(urlsplit(url).query)["v"][0]
     return video_id in video_ids or bool(key and key in song_keys)
 
@@ -985,6 +988,8 @@ async def sync_favorite_copy(
             )
         except TelegramError as exc:
             LOG.warning("Could not copy favorite %s in chat %s: %s", source_id, chat_id, exc)
+            if missing_topic(exc):  # The reconcile loop retries into a new topic.
+                forget_topic(chat_id, thread_id)
             return True
         with closing(history_connection()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -1048,6 +1053,21 @@ def favorite_tracks(chat_id: int, db_path: Path = HISTORY_DB) -> list[tuple[str,
         (artist or key.partition("|")[0] or "Без исполнителя", title or key.partition("|")[2] or video_id)
         for artist, title, key, video_id in rows
     ] + [(artist or "Без исполнителя", title or "Без названия") for artist, title in untracked]
+
+
+def missing_topic(exc: TelegramError) -> bool:
+    message = str(exc).casefold()
+    return isinstance(exc, BadRequest) and any(
+        text in message for text in ("message thread not found", "topic not found", "topic_deleted")
+    )
+
+
+def forget_topic(chat_id: int, thread_id: int, db_path: Path = HISTORY_DB) -> None:
+    """Drop a topic deleted in Telegram so the next delivery recreates it."""
+    with closing(history_connection(db_path)) as connection, connection:
+        connection.execute(
+            "DELETE FROM artist_topics WHERE chat_id = ? AND message_thread_id = ?", (chat_id, thread_id),
+        )
 
 
 async def artist_topic(
@@ -1665,6 +1685,9 @@ async def delete_transient_messages(bot, chat_id: int, message_ids: tuple[int, .
                                 (time.time() + wait, chat_id, message_id),
                             )
                     await asyncio.sleep(wait)
+                except BadRequest as exc:  # A NetworkError subclass, but permanent: usually already deleted.
+                    LOG.debug("Could not delete transient message %s in chat %s: %s", message_id, chat_id, exc)
+                    break
                 except NetworkError:
                     await asyncio.sleep(2 ** attempt)
                 except TelegramError as exc:
@@ -1966,8 +1989,7 @@ async def sync_shared_topics(
                     except SharedLinkRevoked:
                         raise
                     except BadRequest as exc:
-                        message = str(exc).casefold()
-                        if not repaired_topic and ("message thread not found" in message or "topic not found" in message):
+                        if not repaired_topic and missing_topic(exc):
                             forget_shared_recipient_topic(owner, recipient, topic_key)
                             async def recreate_topic():
                                 topic = await app.bot.create_forum_topic(chat_id=recipient, name=topic_name)
@@ -3271,6 +3293,16 @@ async def deliver_media(
     failed_urls = []
     failed_numbers = []
     skipped = 0
+
+    async def update_status(text, markup) -> bool:
+        """A failed status edit must not interrupt the batch."""
+        try:
+            await query.edit_message_text(text, reply_markup=markup)
+            return True
+        except TelegramError as exc:
+            LOG.warning("Could not update download status: %s", exc)
+            return False
+
     try:
         me = await context.bot.get_me()
         use_topics = bool(getattr(me, "has_topics_enabled", False) and query.message.chat.type == "private")
@@ -3281,12 +3313,12 @@ async def deliver_media(
         for index, url in enumerate(urls, start=1):
             if state["cancelled"]:
                 break
-            await query.edit_message_text(
+            await update_status(
                 f"Скачиваю {media_type.upper()} {quality}{'p' if media_type == 'mp4' else ' кбит/с'}: {index}/{len(urls)}…",
-                reply_markup=cancel_markup(job_id),
+                cancel_markup(job_id),
             )
             try:
-                if already_sent(source_chat_id, url, known_keys.get(url, "")):
+                if already_sent(source_chat_id, url, known_keys.get(url, ""), media_type):
                     skipped += 1
                     continue
                 download_slots = context.application.bot_data.setdefault(
@@ -3310,7 +3342,7 @@ async def deliver_media(
                     ):
                         if state["cancelled"]:
                             break
-                        if already_sent(source_chat_id, url, song_key(artist, title)):
+                        if already_sent(source_chat_id, url, song_key(artist, title), media_type):
                             skipped += 1
                             continue
                         filename = display_filename(artist, title, media_type)
@@ -3319,27 +3351,35 @@ async def deliver_media(
                         if use_topics:
                             group_artist = assigned_artist(source_chat_id, artist or "Без исполнителя", title)
                             count = artist_track_count(source_chat_id, group_artist)
-                            if count + 1 >= ARTIST_TOPIC_THRESHOLD:
-                                thread = await artist_topic(context, source_chat_id, group_artist)
-                            else:
-                                thread = await artist_topic(context, source_chat_id, None, misc=True)
-                        target = {"message_thread_id": thread} if thread is not None else {}
-                        with ExitStack() as stack:
-                            media = stack.enter_context(file_path.open("rb"))
-                            if media_type == "mp3":
-                                cover_file = stack.enter_context(cover.open("rb")) if cover else None
-                                sent_message = await context.bot.send_audio(
-                                    chat_id=query.message.chat_id, audio=media, performer=artist,
-                                    title=title, filename=filename, thumbnail=cover_file,
-                                    write_timeout=120, **target,
-                                )
-                            else:
-                                sent_message = await context.bot.send_video(
-                                    chat_id=query.message.chat_id, video=media,
-                                    caption=f"{artist} — {title}" if artist else title,
-                                    filename=filename, supports_streaming=True,
-                                    write_timeout=120, **target,
-                                )
+                        for attempt in range(2):
+                            if use_topics:
+                                if count + 1 >= ARTIST_TOPIC_THRESHOLD:
+                                    thread = await artist_topic(context, source_chat_id, group_artist)
+                                else:
+                                    thread = await artist_topic(context, source_chat_id, None, misc=True)
+                            target = {"message_thread_id": thread} if thread is not None else {}
+                            try:
+                                with ExitStack() as stack:
+                                    media = stack.enter_context(file_path.open("rb"))
+                                    if media_type == "mp3":
+                                        cover_file = stack.enter_context(cover.open("rb")) if cover else None
+                                        sent_message = await context.bot.send_audio(
+                                            chat_id=query.message.chat_id, audio=media, performer=artist,
+                                            title=title, filename=filename, thumbnail=cover_file,
+                                            read_timeout=60, write_timeout=120, **target,
+                                        )
+                                    else:
+                                        sent_message = await context.bot.send_video(
+                                            chat_id=query.message.chat_id, video=media,
+                                            caption=f"{artist} — {title}" if artist else title,
+                                            filename=filename, supports_streaming=True,
+                                            read_timeout=60, write_timeout=120, **target,
+                                        )
+                                break
+                            except BadRequest as exc:
+                                if attempt or thread is None or not missing_topic(exc):
+                                    raise
+                                forget_topic(source_chat_id, thread)
                         try:
                             sent_file = getattr(sent_message, "audio" if media_type == "mp3" else "video", None)
                             record_sent_track(
@@ -3380,11 +3420,16 @@ async def deliver_media(
                 {url: known_keys[url] for url in failed_urls if url in known_keys},
                 quality=quality,
             )
-            await query.edit_message_text(
+            summary = (
                 f"Отправлено: {success}, уже были в чате: {skipped}. Не получилось: "
-                f"{', '.join(map(str, failed_numbers))}. Повторите только эти ссылки.",
-                reply_markup=retry_markup(job_id),
+                f"{', '.join(map(str, failed_numbers))}. Повторите только эти ссылки."
             )
+            if not await update_status(summary, retry_markup(job_id)):
+                # The status message may be gone, so offer the retry in a new one.
+                await context.bot.send_message(
+                    chat_id=query.message.chat_id, text=summary, reply_markup=retry_markup(job_id),
+                    message_thread_id=getattr(query.message, "message_thread_id", None),
+                )
             return
         delete_retry_batch(job_id)
         await delete_batch_messages(
@@ -4456,7 +4501,7 @@ def main() -> None:
         pass
 
     app = (
-        Application.builder().token(token).concurrent_updates(4)
+        Application.builder().token(token).concurrent_updates(16)
         .post_init(configure_commands).post_shutdown(stop_reaction_listener).build()
     )
     app.add_handler(CommandHandler("start", start))

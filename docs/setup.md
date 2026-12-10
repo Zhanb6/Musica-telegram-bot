@@ -4,7 +4,7 @@
 
 ## Что понадобится
 
-- Python 3.10 или новее;
+- Python 3.11 или новее;
 - `ffmpeg` и `ffprobe` для конвертации;
 - `deno` для работы актуального `yt-dlp` с YouTube;
 - токен бота от [@BotFather](https://t.me/BotFather).

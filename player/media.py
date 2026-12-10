@@ -7,6 +7,7 @@ import re
 import secrets
 from pathlib import Path
 from contextlib import asynccontextmanager
+from weakref import WeakValueDictionary
 
 import aiohttp
 from mutagen import MutagenError
@@ -64,7 +65,8 @@ class MediaCache:
             raise ValueError("Cache must fit at least one 20 MB MP3")
         self.directory, self.downloader, self.max_bytes = directory, downloader, max_bytes
         directory.mkdir(parents=True, exist_ok=True)
-        self.lock = asyncio.Lock()  # one bounded download; concurrent GET/start share its result
+        self.downloads = asyncio.Semaphore(3)
+        self.file_locks = WeakValueDictionary()
         self.unsupported = set()
         self.pinned = {}
         for partial in directory.glob("*.part"):
@@ -83,20 +85,33 @@ class MediaCache:
                 pass
         return None
 
+    def cached(self, file_id: str):
+        target = self.path(file_id)
+        if target.is_file() and 0 < target.stat().st_size <= MAX_MEDIA_BYTES:
+            os.utime(target, None)
+            return target
+        return None
+
     async def get(self, file_id: str):
-        async with self.lock:
+        if target := self.cached(file_id):
+            return target
+        # Concurrent requests for one song share its download; other songs do not wait for it.
+        lock = self.file_locks.get(file_id)
+        if lock is None:
+            lock = self.file_locks[file_id] = asyncio.Lock()
+        async with lock, self.downloads:
             if file_id in self.unsupported:
                 raise PlayerError(422, "unsupported_media", "Этот MP3 больше доступного лимита Telegram в 20 МБ.")
-            target = self.path(file_id)
-            if target.is_file() and 0 < target.stat().st_size <= MAX_MEDIA_BYTES:
-                os.utime(target, None)
+            if target := self.cached(file_id):
                 return target
+            target = self.path(file_id)
             temporary = self.directory / (secrets.token_hex(16) + ".part")
             try:
                 await self.downloader.download(file_id, temporary)
                 size = temporary.stat().st_size
                 if not 0 < size <= MAX_MEDIA_BYTES:
                     raise PlayerError(422, "unsupported_media", "Этот MP3 не помещается в лимит Telegram в 20 МБ.")
+                # No await from here to replace(): eviction cannot interleave with another task.
                 files = sorted(self.directory.glob("*.mp3"), key=lambda file: file.stat().st_mtime)
                 total = sum(file.stat().st_size for file in files)
                 for file in files:
@@ -122,14 +137,12 @@ class MediaCache:
     async def lease(self, file_id: str):
         while True:
             path = await self.get(file_id)
-            async with self.lock:
-                if path.is_file():
-                    self.pinned[path] = self.pinned.get(path, 0) + 1
-                    break
+            if path.is_file():
+                self.pinned[path] = self.pinned.get(path, 0) + 1
+                break
         try:
             yield path
         finally:
-            async with self.lock:
-                self.pinned[path] -= 1
-                if not self.pinned[path]:
-                    self.pinned.pop(path)
+            self.pinned[path] -= 1
+            if not self.pinned[path]:
+                self.pinned.pop(path)

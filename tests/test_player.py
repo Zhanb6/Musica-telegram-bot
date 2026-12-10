@@ -228,6 +228,57 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(cookie["httponly"] and cookie["secure"])
         return {"Origin": ORIGIN, "X-CSRF-Token": data["csrf"], "Cookie": f"{COOKIE}={cookie.value}"}
 
+    async def test_active_session_is_extended_and_idle_session_expires(self):
+        response = await self.client.get("/api/library", headers=self.headers)
+        self.assertNotIn(COOKIE, response.cookies)
+        for _ in range(4):
+            self.clock.now += 7 * 3600
+            response = await self.client.get("/api/library", headers=self.headers)
+            self.assertEqual(response.status, 200)
+            self.assertIn(COOKIE, response.cookies)
+        self.clock.now += 13 * 3600
+        self.assertEqual((await self.client.get("/api/library", headers=self.headers)).status, 401)
+
+    async def test_static_files_revalidate_without_a_new_download(self):
+        response = await self.client.get("/static/app.js")
+        self.assertEqual(response.headers["Cache-Control"], "no-cache")
+        response = await self.client.get("/static/app.js", headers={"If-None-Match": response.headers["ETag"]})
+        self.assertEqual(response.status, 304)
+
+    async def test_playlist_with_vanished_track_can_be_edited(self):
+        playlist = self.store.create_playlist(42, "Old")
+        with closing(self.store.connect()) as db, db:
+            db.execute("INSERT INTO player_playlist_items VALUES (?,'vanished001',0)", (playlist["id"],))
+        self.store.update_playlist(42, playlist["id"], {"name": "New"})
+        self.store.update_playlist(42, playlist["id"], {"track_ids": ["vanished001", "video000071"]})
+        with self.assertRaises(PlayerError):
+            self.store.update_playlist(42, playlist["id"], {"track_ids": ["foreign0001"]})
+
+    async def test_cached_song_does_not_wait_for_another_download(self):
+        release = asyncio.Event()
+
+        class Downloader:
+            calls = 0
+
+            async def download(self, file_id, target):
+                Downloader.calls += 1
+                if file_id == "slow":
+                    await release.wait()
+                target.write_bytes(b"audio")
+
+        with tempfile.TemporaryDirectory() as directory:
+            cache = MediaCache(Path(directory), Downloader())
+            await cache.get("cached")
+            slow = [asyncio.create_task(cache.get("slow")) for _ in range(2)]
+            await asyncio.sleep(0)
+            try:
+                await asyncio.wait_for(cache.get("cached"), 1)
+                await asyncio.wait_for(cache.get("other"), 1)
+            finally:
+                release.set()
+            await asyncio.gather(*slow)
+            self.assertEqual(Downloader.calls, 3)
+
     async def test_library_is_only_own_mp3_and_hides_file_ids_tokens_and_initial_stats_zero(self):
         response = await self.client.get("/api/library", headers=self.headers)
         data = await response.json()

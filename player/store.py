@@ -14,6 +14,9 @@ from datetime import datetime, timedelta, timezone
 from bot import history_connection, library_groups, primary_artist
 
 
+SESSION_SECONDS = 12 * 3600
+
+
 class PlayerError(Exception):
     def __init__(self, status: int, code: str, message: str):
         self.status, self.code, self.message = status, code, message
@@ -99,26 +102,31 @@ class Store:
                 ).fetchone()
                 if session:
                     db.execute("UPDATE player_sessions SET user_json=?,expires=? WHERE digest=?", (
-                        json.dumps(user), now + 12 * 3600, digest,
+                        json.dumps(user), now + SESSION_SECONDS, digest,
                     ))
                     return existing_token, session["csrf"]
             token, csrf = secrets.token_hex(32), secrets.token_hex(32)
             db.execute("INSERT INTO player_sessions VALUES (?, ?, ?, ?, ?)", (
                 hashlib.sha256(token.encode()).hexdigest(), user["id"], json.dumps(user), csrf,
-                now + 12 * 3600,
+                now + SESSION_SECONDS,
             ))
         return token, csrf
 
     def session(self, token: str):
         if not isinstance(token, str) or len(token) != 64:
             raise PlayerError(401, "unauthorized", "Откройте плеер через Telegram.")
-        with closing(self.connect()) as db:
+        now = self.clock()
+        with closing(self.connect()) as db, db:
             row = db.execute("SELECT * FROM player_sessions WHERE digest=? AND expires>?", (
-                hashlib.sha256(token.encode()).hexdigest(), self.clock(),
+                hashlib.sha256(token.encode()).hexdigest(), now,
             )).fetchone()
-        if row is None:
-            raise PlayerError(401, "unauthorized", "Сессия закончилась. Откройте плеер заново.")
-        return dict(row)
+            if row is None:
+                raise PlayerError(401, "unauthorized", "Сессия закончилась. Откройте плеер заново.")
+            # Keep an open player signed in: initData itself cannot be reused after an hour.
+            renewed = row["expires"] - now < SESSION_SECONDS / 2
+            if renewed:
+                db.execute("UPDATE player_sessions SET expires=? WHERE digest=?", (now + SESSION_SECONDS, row["digest"]))
+        return {**dict(row), "renewed": renewed}
 
     def tracks(self, user_id: int):
         result = [{"id": track["video_id"], "title": track["title"], "artist": artist,
@@ -241,7 +249,8 @@ class Store:
         if (not isinstance(tracks, list) or len(tracks) > 500 or any(not isinstance(track, str) for track in tracks)
                 or len(set(tracks)) != len(tracks)):
             raise PlayerError(400, "invalid_playlist", "В плейлисте должно быть до 500 разных песен.")
-        library_ids = {track["id"] for track in self.tracks(user_id)}
+        # Saved entries may have left the library; they must not block other edits.
+        library_ids = {track["id"] for track in self.tracks(user_id)} | set(owned["track_ids"])
         if any(track not in library_ids for track in tracks):
             raise PlayerError(404, "not_found", "Одна из песен не найдена в вашей MP3-библиотеке.")
         with closing(self.connect()) as db, db:

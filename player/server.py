@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 
 from .auth import public_origin, verify_init_data
 from .media import MediaCache, TelegramMedia
-from .store import PlayerError, Store
+from .store import PlayerError, SESSION_SECONDS, Store
 from .recognition import MAX_AUDIO_BYTES, RecognitionError, RecognitionService
 from .transfer import MAX_EXPORT_BYTES, parse_export, append_tracks
 from .playlist_links import PlaylistLinks
@@ -98,13 +98,22 @@ async def protect(request, handler):
         response = web.json_response({"error": {"code": exc.code, "message": exc.message}}, status=exc.status)
     except web.HTTPException as exc:
         response = web.json_response({"error": {"code": "http_error", "message": "Запрос не поддерживается."}}, status=exc.status)
-    except Exception:
+    except Exception as exc:
         # Never log HTTP client exceptions containing Telegram's token-bearing URL.
-        logging.getLogger(__name__).error("Player request failed (%s)", request.path.split("/")[1:3])
+        logging.getLogger(__name__).error(
+            "Player request failed (%s): %s", request.path.split("/")[1:3], type(exc).__name__)
         response = web.json_response({"error": {"code": "server_error", "message": "Плеер временно недоступен."}}, status=500)
     if not response.prepared:
         response.headers.update(SECURITY)
+        if request.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"  # Revalidate by ETag instead of downloading again.
+        if SESSION in request and request[SESSION]["renewed"]:
+            set_session_cookie(response, request.cookies[COOKIE])
     return response
+
+
+def set_session_cookie(response, token):
+    response.set_cookie(COOKIE, token, max_age=SESSION_SECONDS, secure=True, httponly=True, samesite="None", path="/")
 
 
 async def auth(request):
@@ -116,7 +125,7 @@ async def auth(request):
         raise PlayerError(401, "unauthorized", str(exc)) from None
     token, csrf = await asyncio.to_thread(state["store"].login, user, request.cookies.get(COOKIE, ""))
     response = web.json_response({"csrf": csrf, "user": user})
-    response.set_cookie(COOKIE, token, max_age=12 * 3600, secure=True, httponly=True, samesite="None", path="/")
+    set_session_cookie(response, token)
     return response
 
 

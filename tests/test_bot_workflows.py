@@ -705,6 +705,85 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 "SELECT COUNT(*) FROM transient_message_cleanup"
             ).fetchone()[0], 0)
 
+    async def test_transient_cleanup_stops_when_message_is_already_gone(self):
+        bot.queue_transient_cleanup(7, (401,), 0)
+        self.fake_bot.delete_message = AsyncMock(side_effect=bot.BadRequest("Message to delete not found"))
+        await asyncio.wait_for(bot.delete_transient_messages(self.fake_bot, 7, (401,), 0), 1)
+        self.assertEqual(self.fake_bot.delete_message.await_count, 1)
+        with closing(bot.history_connection()) as connection:
+            self.assertEqual(connection.execute(
+                "SELECT COUNT(*) FROM transient_message_cleanup"
+            ).fetchone()[0], 0)
+
+    def test_song_key_keeps_words_ending_in_ft(self):
+        self.assertNotEqual(bot.song_key("A", "Left Behind"), bot.song_key("A", "Left Alone"))
+        self.assertNotEqual(bot.song_key("A", "Soft Kill"), bot.song_key("A", "Soft Touch"))
+        for title in ("Song ft. B", "Song (feat. B)", "Song [featuring B]"):
+            self.assertEqual(bot.song_key("A", title), bot.song_key("A", "Song"))
+
+    def download_song(self, url, media_type, directory, quality):
+        path = directory / "song.mp3"
+        path.write_bytes(b"audio")
+        return path, "Artist", url[-11:], None
+
+    async def test_failed_status_edit_does_not_stop_batch_or_lose_retry(self):
+        urls = [f"https://www.youtube.com/watch?v=video{index:06d}" for index in range(3)]
+
+        def download(url, *args):
+            if url == urls[1]:
+                raise ValueError("unavailable")
+            return self.download_song(url, *args)
+
+        query = FakeQuery()
+        query.edit_message_text = AsyncMock(side_effect=bot.BadRequest("Message to edit not found"))
+        with patch.object(bot, "download_media", side_effect=download):
+            await bot.deliver_media(query, self.context, urls, "mp3", 7, 88, job_id="0123456789ab")
+        self.assertEqual(len(self.fake_bot.sent), 2)
+        self.assertEqual(bot.load_retry_batch("0123456789ab")["urls"], [urls[1]])
+        self.assertIn("Повторить", self.fake_bot.messages[-1]["reply_markup"].inline_keyboard[0][0].text)
+
+    async def test_deleted_topic_is_recreated_for_download(self):
+        with closing(bot.history_connection()) as connection, connection:
+            connection.execute("INSERT INTO artist_topics VALUES (7, '__misc__', 77)")
+        self.fake_bot.topics_enabled = True
+        send = self.fake_bot.send_audio
+
+        async def send_audio(**kwargs):
+            if kwargs["message_thread_id"] == 77:
+                kwargs["audio"].read()
+                raise bot.BadRequest("Message thread not found")
+            self.assertEqual(kwargs["audio"].read(), b"audio")
+            return await send(**kwargs)
+
+        self.fake_bot.send_audio = send_audio
+        with patch.object(bot, "download_media", side_effect=self.download_song):
+            await bot.deliver_media(
+                FakeQuery(), self.context, ["https://www.youtube.com/watch?v=video000001"], "mp3", 7, 88,
+            )
+        self.assertEqual([sent["message_thread_id"] for sent in self.fake_bot.sent], [501])
+        with closing(bot.history_connection()) as connection:
+            self.assertEqual(connection.execute("SELECT message_thread_id FROM artist_topics").fetchall(), [(501,)])
+
+    async def test_deleted_favorites_topic_is_recreated_on_reconcile(self):
+        with closing(bot.history_connection()) as connection, connection:
+            connection.execute("INSERT INTO artist_topics VALUES (7, ?, 77)", (bot.FAVORITES_TOPIC_KEY,))
+        bot.record_sent_track(7, "https://www.youtube.com/watch?v=video000001", "A", "Song", self.db,
+                              file_id="saved", message_id=123)
+        copy = self.fake_bot.copy_message
+        self.fake_bot.copy_message = AsyncMock(side_effect=bot.BadRequest("Message thread not found"))
+        await bot.sync_favorite_copy(self.context.application, 7, 123, True)
+        self.fake_bot.copy_message = copy
+        await bot.backfill_favorite_topic(self.context.application)
+        self.assertEqual([sent["message_thread_id"] for sent in self.fake_bot.copies], [501])
+
+    async def test_video_only_song_can_still_be_downloaded_as_mp3(self):
+        url = "https://www.youtube.com/watch?v=video000001"
+        bot.record_sent_track(7, url, "Artist", "video000001", self.db, file_id="video", media_type="mp4")
+        with patch.object(bot, "download_media", side_effect=self.download_song):
+            await bot.deliver_media(FakeQuery(), self.context, [url], "mp3", 7, 88)
+            await bot.deliver_media(FakeQuery(), self.context, [url], "mp3", 7, 88)
+        self.assertEqual(len(self.fake_bot.sent), 1)
+
     async def test_retry_only_failed_url(self):
         first = "https://www.youtube.com/watch?v=video000001"
         second = "https://www.youtube.com/watch?v=video000002"

@@ -10,7 +10,7 @@
 
 ## Быстрый запуск
 
-Нужны Python 3.10+, ffmpeg, ffprobe, Deno и токен от [@BotFather](https://t.me/BotFather). Выполните из корня скачанного репозитория:
+Нужны Python 3.11+, ffmpeg, ffprobe, Deno и токен от [@BotFather](https://t.me/BotFather). Выполните из корня скачанного репозитория:
 
 ```bash
 python3 -m venv .venv

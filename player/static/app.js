@@ -377,6 +377,7 @@ function retireAudio() {
 function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0) {
   if (!state.csrf || track.supported === false) return;
   retireAudio();
+  state.autoStarted = false;
   const generation = ++state.generation;
   const owner = state.userId, session = state.sessionGeneration, csrf = state.csrf;
   const reportSession = () => owner === state.userId && session === state.sessionGeneration && csrf === state.csrf;
@@ -418,7 +419,8 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
   state.detachAudio = () => listeners.forEach(([event, listener]) => audio.removeEventListener(event, listener));
   listen('playing', () => {
     if (audio.paused || audio.ended || audio.readyState < 3) return;
-    state.allowAutoAdvance = true; state.hasPlayedCurrent = true; state.trackErrors.delete(track.id); recordResume(true, false, true);
+    if (!state.hasPlayedCurrent) warmNextTrack();
+    state.autoSkips = 0; state.allowAutoAdvance = true; state.hasPlayedCurrent = true; state.trackErrors.delete(track.id); recordResume(true, false, true);
     for (const job of state.addJobs.values()) if (job.trackId === track.id) job.blocked = false;
     reporter.playing(audio.currentTime, audio.playbackRate);
     setPlayerStatus('Играет');
@@ -475,6 +477,10 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
     reporter.transition('buffering', audio.currentTime);
     failTrack(track, audio.error);
     renderPlaybackState();
+    // Unattended playback skips a few broken songs; a song chosen by hand shows its error.
+    if (state.autoStarted && !state.hasPlayedCurrent && (state.autoSkips || 0) < 3) {
+      state.autoSkips = (state.autoSkips || 0) + 1; stepTrack(1, true);
+    }
   });
   // Start the native media pipeline synchronously, before library/queue paint work.
   const starting = audio.play();
@@ -501,6 +507,13 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
     if (error.name === 'NotAllowedError') onBlocked?.();
     else notice('Не удалось начать воспроизведение. Попробуй ещё раз.');
   });
+}
+
+// The server fetches the next MP3 from Telegram ahead of time, so the handoff has no gap.
+function warmNextTrack() {
+  const next = nextPlayback(validatePreferences(state.preferences, state.tracks), state.current?.id, { automatic: true });
+  if (!next.id || next.id === state.current?.id) return;
+  request(`/api/media/${encodeURIComponent(next.id)}`, undefined, { method: 'HEAD' }).catch(() => {});
 }
 
 function togglePlay() {
@@ -611,7 +624,7 @@ function stepTrack(direction, automatic = false) {
   state.preferences = next.preferences;
   savePreferences();
   const track = state.tracks.find(item => item.id === next.id);
-  if (track) playTrack(track, next.fromQueue);
+  if (track) { playTrack(track, next.fromQueue); state.autoStarted = automatic; }
   else { refreshQueueView(); renderPlaybackState(); }
 }
 

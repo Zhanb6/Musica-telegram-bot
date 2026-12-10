@@ -8,7 +8,7 @@ const section = (a, b) => source.slice(source.indexOf(a), source.indexOf(b, sour
 function fixture({ queue = ['b', 'b'], repeat = 'off', playResults = [] } = {}) {
   const tracks = ['a', 'b', 'c'].map(id => ({ id, title: id, artist: 'Artist' }));
   const state = { csrf: 'token', userId: '777', sessionGeneration: 1, generation: 0, preferences: { queue, context: ['a', 'c'], contextTrack: 'a', repeat, shuffle: false, sort: 'recent' }, tracks, trackErrors: new Map(), addJobs: new Map(), musicIntent: 0 };
-  const reporters = [], audios = [], statuses = [], media = { handlers: {}, setActionHandler(name, fn) { this.handlers[name] = fn; }, setPositionState() {} };
+  const requests = [], reporters = [], audios = [], statuses = [], media = { handlers: {}, setActionHandler(name, fn) { this.handlers[name] = fn; }, setPositionState() {} };
   class Audio {
     constructor() { this.listeners = new Map(); this.currentTime = 0; this.duration = 70; this.readyState = 4; this.playbackRate = 1; this.paused = true; this.ended = false; this.error = null; this.activated = false; this.plays = 0; }
     set src(value) { this._src = value; this.currentTime = 0; this.ended = false; this.paused = true; this.error = null; }
@@ -24,10 +24,10 @@ function fixture({ queue = ['b', 'b'], repeat = 'off', playResults = [] } = {}) 
   class Reporter { constructor(id, _transport, options) { this.id = id; this.options = options; this.events = []; reporters.push(this); } sample() {} playing() { this.events.push('playing'); } transition(type) { this.events.push(type); } close() { this.events.push('closed'); } progress() { this.events.push('progress'); } }
   const nodes = new Map(); const $ = id => { if (!nodes.has(id)) nodes.set(id, { hidden: false, append() {}, setAttribute() {} }); return nodes.get(id); };
   const context = vm.createContext({ state, $, navigator: { mediaSession: media }, MediaMetadata: class { constructor(data) { Object.assign(this, data); } }, document: { createElement: () => { const a = new Audio(); audios.push(a); return a; } }, transport: {}, scopedTransport: x => x, PlaybackReporter: Reporter, validatePreferences, nextPlayback,
-    recordResume() {}, savePreferences() {}, refreshQueueView() {}, updateTrackDetails() {}, decorateTrackArt() {}, renderPlaybackState() {}, renderContextLimitNotice() {}, renderProgress() {}, measurePlayer() {}, setPlayerStatus: s => statuses.push(s), notice() {}, failTrack() {},
+    recordResume() {}, savePreferences() {}, refreshQueueView() {}, updateTrackDetails() {}, decorateTrackArt() {}, renderPlaybackState() {}, renderContextLimitNotice() {}, renderProgress() {}, measurePlayer() {}, setPlayerStatus: s => statuses.push(s), notice() {}, failTrack() {}, request: async (path, _body, options) => { requests.push([path, options.method]); return {}; },
   });
   vm.runInContext(section('function noteMusicSelection(', '\nfunction trackRow(') + section('function retireAudio(', '\nfunction openFullPlayer(') + section('function resumeBackgroundPlayback(', '\nfunction ranking('), context);
-  return { context, state, tracks, reporters, audios, statuses, media };
+  return { requests, context, state, tracks, reporters, audios, statuses, media };
 }
 
 test('natural next retains the activated media element, closes old reporter and consumes one duplicate request only', async () => {
@@ -96,4 +96,14 @@ test('unsupported system controls are optional and per-action errors do not prev
   const f = fixture(); f.context.navigator.mediaSession = null; assert.doesNotThrow(() => { f.context.bindSystemMediaControls(); f.context.syncSystemMedia(); });
   f.context.navigator.mediaSession = f.media; f.media.setActionHandler = function (name, fn) { if (name === 'nexttrack') throw new Error('unsupported'); this.handlers[name] = fn; };
   f.context.bindSystemMediaControls(); assert.equal(typeof f.media.handlers.play, 'function'); assert.equal(typeof f.media.handlers.seekto, 'function');
+});
+
+test('playing warms the next song once and broken songs are skipped only in unattended playback', () => {
+  const f = fixture({ queue: [] }); f.context.playTrack(f.tracks[0]); const audio = f.state.audio;
+  audio.emit('playing'); audio.emit('playing'); assert.deepEqual(f.requests, [['/api/media/c', 'HEAD']]);
+  f.context.playTrack(f.tracks[0]); audio.error = { code: 4 }; audio.emit('error'); assert.equal(f.state.current.id, 'a');
+  f.state.preferences.repeat = 'all'; audio.error = null; audio.emit('playing'); audio.finish(); assert.equal(f.state.current.id, 'c');
+  const started = f.reporters.length;
+  for (let i = 0; i < 10; i++) { audio.error = { code: 4 }; audio.emit('error'); }
+  assert.equal(f.reporters.length - started, 3);
 });
