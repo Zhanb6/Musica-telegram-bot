@@ -168,3 +168,14 @@ test('a reopened player restores the song paused at its position without touchin
   f.context.togglePlay(); audio.emit('loadedmetadata'); assert.equal(audio.currentTime, 30); assert.equal(audio.plays, 1);
   f.state.resume = { track_id: 'b', position: 5 }; f.context.restoreListening(); assert.equal(f.state.current.id, 'c');
 });
+
+test('sleep timer stops after the song or at its time and leaves the next start untouched', () => {
+  const f = fixture(), timers = []; let now = 1000;
+  Object.assign(f.context, { setTimeout: (_fn, delay) => timers.push(delay), clearTimeout() {}, Date: class extends Date { static now() { return now; } } });
+  f.context.playTrack(f.tracks[0]); f.state.audio.emit('playing'); f.context.startSleep(null);
+  f.state.audio.finish(); assert.equal(f.state.current.id, 'a'); assert.equal(f.state.sleep, null);
+  f.context.playTrack(f.tracks[0]); f.state.audio.emit('playing'); f.context.startSleep(15); assert.deepEqual(timers, [900050]);
+  f.context.checkSleep(); assert.equal(f.state.audio.paused, false);
+  now += 900000; f.state.audio.emit('timeupdate'); assert.equal(f.state.audio.paused, true); assert.equal(f.state.sleep, null); assert.equal(f.state.allowAutoAdvance, false);
+  f.context.playTrack(f.tracks[0]); f.state.audio.emit('playing'); f.state.audio.finish(); assert.notEqual(f.state.current.id, 'a');
+});

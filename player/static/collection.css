@@ -329,3 +329,12 @@ body.keyboard-open #bottom-nav {display:none;}
 .artist-link {display:block;max-width:100%;padding:12px 12px 12px 0;border:0;background:none;text-align:left;overflow-wrap:anywhere;}
 .artist-link::after {content:"\203a";margin-left:6px;}
 .full-metadata #detail-artist {max-height:none;margin:-12px 0;}
+#action-content {overflow-x:clip;}
+.queue-song {touch-action:pan-y;}
+.queue-swiping {position:relative;background:var(--surface-raised);}
+.queue-swiping::after {content:"Убрать";position:absolute;top:0;bottom:0;left:100%;width:120px;padding-left:16px;display:flex;align-items:center;color:var(--muted);font-size:14px;}
+.queue-swipe-ready::after {color:var(--danger);}
+.queue-undo,.queue-more {display:flex;margin:8px 0;}
+.menu-action.danger,.menu-action.danger .icon {color:var(--danger);}
+.full-transport .full-playback-controls {justify-content:space-between;gap:0;max-width:340px;margin:12px auto;}
+#action-content>p.secondary {white-space:normal;overflow:visible;overflow-wrap:anywhere;line-height:1.5;}

@@ -170,6 +170,48 @@ class PlayerStateStoreTests(unittest.TestCase):
         self.assertEqual(self.store.player_state(42)["resume"]["position"], 50)
         self.assertEqual(self.store.stats(42, "all")["total_seconds"], 0)
 
+    def test_repeated_song_is_shown_once_and_compilation_stays_out_of_the_mix(self):
+        def add(identity, artist, title):
+            bot.record_sent_track(42, f"https://www.youtube.com/watch?v={identity}", artist, title, self.store.path, file_id=identity)
+        add("video000081", "MACAN", "Бонсай")
+        add("video000082", "MACAN, Полка", "Запах духов")
+        add("video000083", "GOLDEN SOUND", "MACAN, Полка — Запах духов")
+        add("video000084", "Топ 10 твоего артиста", "ЛУЧШИЕ ПЕСНИ madk1d 2026 | ТОП 10 ПЕСЕН madk1d 2026 | madk1d 10 best song")
+        def duplicates():
+            return {track["id"]: track.get("duplicate_of") for track in self.store.tracks(42) if track.get("duplicate_of")}
+        self.assertEqual(duplicates(), {"video000083": "video000082"})
+        self.store.favorite(42, "video000083", True)
+        self.assertEqual(duplicates(), {"video000082": "video000083"})
+        self.assertEqual([track["id"] for track in self.store.tracks(42) if track["compilation"]], ["video000084"])
+        mix = self.store.mix(42, seed="same")["track_ids"]
+        self.assertIn("video000083", mix)
+        self.assertFalse({"video000082", "video000084"} & set(mix))
+        self.assertEqual(len(self.store.delete_track(42, "video000083")["deleted"]), 2)
+        self.assertFalse({"video000082", "video000083"} & {track["id"] for track in self.store.tracks(42)})
+
+    def test_deleted_song_leaves_only_its_owner_library_and_history(self):
+        bot.record_sent_track(43, "https://www.youtube.com/watch?v=video000071", "Artist", "video000071", self.store.path, file_id="other-owner")
+        bot.record_sent_track(42, "https://www.youtube.com/watch?v=video000077", "Artist", "video000071 (Official Video)", self.store.path, file_id="hidden-copy", message_id=900)
+        self.play()
+        playlist = self.store.create_playlist(42, "Mine")["id"]
+        self.store.update_playlist(42, playlist, {"track_ids": ["video000071", "video000074"]})
+        shown = next(track["id"] for track in self.store.tracks(42) if track["title"] == "video000071")
+        with closing(self.store.connect()) as db, db:
+            db.execute("INSERT INTO favorite_copies(chat_id,source_message_id,favorite_message_id,desired_favorite) VALUES(42,900,901,1)")
+        self.assertEqual(set(self.store.delete_track(42, shown)["deleted"]), {"video000071", "video000077"})
+        self.assertNotIn("video000071", [track["title"] for track in self.store.tracks(42)])
+        self.assertEqual(self.store.playlists(42)[0]["track_ids"], ["video000074"])
+        self.assertIsNone(self.store.player_state(42)["resume"])
+        self.assertFalse(self.store.listening_history(42)["items"][0]["available"])
+        self.assertIn("video000071", [track["id"] for track in self.store.tracks(43)])
+        with closing(self.store.connect()) as db:
+            self.assertEqual(tuple(db.execute("SELECT pending_delete,desired_favorite FROM favorite_copies").fetchone()), (1, 0))
+        for identity in (shown, "video000075", None):
+            with self.subTest(identity=identity), self.assertRaises(PlayerError):
+                self.store.delete_track(42, identity)
+        bot.record_sent_track(42, "https://www.youtube.com/watch?v=video000071", "Artist", "video000071", self.store.path, file_id="again")
+        self.assertIn("video000071", [track["id"] for track in self.store.tracks(42)])
+
     def test_mix_uses_only_visible_owned_available_tracks_and_diversifies_without_mutation(self):
         self.store.favorite(42, "video000071", True)
         tracks = self.store.tracks(42)

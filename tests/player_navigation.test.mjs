@@ -82,9 +82,9 @@ test('Hidden is a child collection whose Back restores ordinary filters without 
 });
 
 test('a missing playlist selection is cleared and cannot leave a phantom Back button', () => {
-  const state = { tab: 'playlists', playlists: [], selectedPlaylist: 'missing', selectedArtist: null, onlyHidden: false };
+  const state = { tab: 'playlists', playlists: [], tracks: [], favorites: new Set(), selectedPlaylist: 'missing', selectedArtist: null, onlyHidden: false };
   const { context, $ } = appContext(state);
-  const playlists = source.slice(source.indexOf('function renderPlaylists('), source.indexOf('\nfunction openQueue('));
+  const playlists = source.slice(source.indexOf('function favoriteIds('), source.indexOf('\nfunction openQueue('));
   vm.runInContext(playlists, context); context.renderPlaylists();
   assert.equal(state.selectedPlaylist, null); assert.equal($('playlist-content').hidden, true); assert.equal($('page-back').hidden, true); assert.equal(context.canGoBack(), false);
 });

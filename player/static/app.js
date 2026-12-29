@@ -3,6 +3,7 @@ import { ownedResume, readResume, writeResume, newestResume, playbackFailure } f
 import { RecognitionRecorder } from './recognition.mjs';
 import { PlaylistTransfer } from './transfer.mjs';
 import { bindQueueDrag } from './queue_drag.mjs';
+import { bindQueueSwipe } from './queue_swipe.mjs';
 import { pageScrollPosition, scrollPageTo } from './modal_scroll.mjs';
 import { bindBackGesture } from './navigation.mjs';
 import { bindSheetGestures, openSheet, closeSheet } from './sheet_gestures.mjs';
@@ -91,6 +92,7 @@ function authFailed(message, title = 'Открой плеер через бот�
   state.backGesture?.cancel();
   state.transfer?.reset();
   recordResume(true);
+  if (state.sleep) cancelSleep();
   state.sessionGeneration++; state.sync?.dispose(); cancelRecognition(); state.reporter?.abandon();
   state.allowAutoAdvance = false; state.finishPlayback = null;
   state.audio?.pause();
@@ -188,7 +190,7 @@ function renderLibrary() {
   const search = $('search').value.trim();
   const artist = $('artist-filter').value;
   state.filtered = state.tracks.filter(track => (
-    (state.onlyHidden ? track.hidden === true : track.hidden !== true)
+    !track.duplicate_of && (state.onlyHidden ? track.hidden === true : track.hidden !== true)
     && (!artist || track.artist === artist)
     && (!state.onlyFavorites || state.favorites.has(track.id))
     && (!search || matchesSearch(track, search))
@@ -251,7 +253,7 @@ function renderCollectionHeader(showingArtists) {
   const favorite = state.onlyFavorites;
   const artist = state.tab === 'artists';
   $('collection-hero').classList.toggle('favorites-collection', favorite);
-  $('hidden-filter').textContent = ['Скрытые', state.tracks.filter(track => track.hidden).length || ''].join(' ').trim();
+  $('hidden-filter').textContent = ['Скрытые', state.tracks.filter(track => track.hidden && !track.duplicate_of).length || ''].join(' ').trim();
   $('hidden-filter').setAttribute('aria-pressed', String(state.onlyHidden));
   const title = state.onlyHidden ? 'Скрытые песни' : artist && state.selectedArtist ? state.selectedArtist : showingArtists ? favorite ? 'Любимые артисты' : 'Артисты' : favorite ? 'Любимые треки' : 'Моя музыка';
   $('library-title').textContent = title;
@@ -444,7 +446,7 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
     // WebKit advances currentTime between reads, so compare with a margin.
     const position = playbackPosition();
     if (position > audio.currentTime + 1) { audio.currentTime = position; return; }
-    state.mediaLastPosition = audio.currentTime; reporter.sample(audio.currentTime, audio.playbackRate); renderProgress(); recordResume();
+    state.mediaLastPosition = audio.currentTime; reporter.sample(audio.currentTime, audio.playbackRate); renderProgress(); recordResume(); checkSleep();
   });
   listen('loadedmetadata', () => {
     if (audio.readyState < 1) return;
@@ -488,6 +490,7 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
     reporter.sample(audio.currentTime, audio.playbackRate);
     reporter.transition('ended', audio.currentTime);
     recordResume(true, true); setPlayerStatus('Конец песни'); renderProgress();
+    if (state.sleep && (!state.sleep.at || Date.now() >= state.sleep.at)) { cancelSleep(); return; }
     stepTrack(1, true);
   };
   listen('ended', state.finishPlayback);
@@ -568,7 +571,7 @@ function updateTrackDetails() {
   if (changed) { $('detail-title').scrollTop = 0; $('detail-artist').scrollTop = 0; }
   decorateTrackArt($('full-player-art'), track, true);
   $('detail-duration').textContent = preview.duration ? `Длительность · ${clock(preview.duration)}` : '';
-  $('full-player-heading').textContent = preview.isCurrent ? 'Сейчас играет' : 'Просмотр песни';
+  $('full-player-heading').textContent = preview.isCurrent ? `Сейчас играет${state.sleep ? ` · ${state.sleep.label}` : ''}` : 'Просмотр песни';
   $('full-play').replaceChildren(icon(preview.playing ? 'pause' : 'play'));
   $('full-play').disabled = track.supported === false;
   $('full-play').setAttribute('aria-label', `${preview.playing ? 'Пауза' : 'Играть'}: ${track.title}`);
@@ -657,9 +660,32 @@ function highlightLyric(preview) {
 
 function resumeBackgroundPlayback() {
   if (!state.csrf) return;
+  checkSleep();
   // Some WebKit hosts defer ended delivery until reactivation. Never restart a paused or blocked song.
   state.finishPlayback?.();
   syncSystemMedia();
+}
+
+function cancelSleep() {
+  clearTimeout(state.sleep?.timer); state.sleep = null; updateTrackDetails();
+}
+
+function startSleep(minutes) {
+  cancelSleep();
+  if (minutes === null) state.sleep = { at: null, label: 'до конца песни' };
+  else {
+    const at = Date.now() + minutes * 60000;
+    state.sleep = { at, label: `до ${new Date(at).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' })}`, timer: setTimeout(checkSleep, minutes * 60000 + 50) };
+  }
+  updateTrackDetails();
+}
+
+// Page timers may sleep on a locked phone, so playback progress checks the time too.
+function checkSleep() {
+  if (!state.sleep?.at || Date.now() < state.sleep.at) return;
+  cancelSleep();
+  if (!state.audio || state.audio.paused) return;
+  noteMusicSelection(); state.allowAutoAdvance = false; state.audio.pause();
 }
 
 async function loadSystemCover(id) {
@@ -1089,11 +1115,19 @@ function restorePreferences() {
 function setContext(ids, applyShuffle = false, current = null) {
   state.queueUndo = null;
   const original = ids;
-  if (applyShuffle && state.preferences.shuffle) ids = shuffledQueue(ids, current);
+  if (applyShuffle && state.preferences.shuffle) ids = shuffledQueue(withoutCompilations(ids, current), current);
   state.preferences = validatePreferences({ ...state.preferences, context: ids, contextTrack: current }, state.tracks);
   rememberContextOrder(original);
   savePreferences();
   refreshQueueView();
+}
+
+// Shuffle skips long compilations unless they are chosen by hand or put in a playlist.
+function withoutCompilations(ids, current) {
+  const skipped = new Set(state.tracks.filter(track => track.compilation && track.id !== current).map(track => track.id));
+  if (!skipped.size || state.playlists?.some(playlist => ids.every(id => playlist.track_ids.includes(id)))) return ids;
+  const songs = ids.filter(id => !skipped.has(id));
+  return songs.length ? songs : ids;
 }
 
 function contextOrderKey() { return `musica.order.v1.${state.userId}`; }
@@ -1123,6 +1157,15 @@ function setManualQueue(ids) {
   state.preferences = validatePreferences({ ...state.preferences, queue: ids }, state.tracks);
   savePreferences();
   refreshQueueView();
+}
+
+function removeUpcoming(item, at) {
+  const { queue, context, contextTrack, repeat, shuffle } = state.preferences;
+  const undo = { queue, context, contextTrack, repeat, at, owner: state.userId, generation: state.sessionGeneration, revision: state.queueRevision + 1 };
+  state.preferences = { ...state.preferences, ...(item.index !== null
+    ? { queue: queue.filter((_, index) => index !== item.index) } : { context: context.filter(id => id !== item.id) }) };
+  if (item.index === null && !shuffle) rememberContextOrder(state.preferences.context);
+  state.queueUndo = undo; savePreferences(); refreshQueueView();
 }
 
 function reorderContext(from, to) {
@@ -1238,12 +1281,26 @@ function openTrackActions(track, playlistId = null, queue = state.filtered) {
     await updatePlaylist(playlist, { track_ids: playlist.track_ids.filter(id => id !== track.id) });
     closeSheet($('action-dialog')); renderPlaylists();
   }, 'menu-action', 'close'));
+  if (state.current?.id === track.id) content.append(actionButton(`Таймер сна${state.sleep ? ` · ${state.sleep.label}` : ''}`, openSleepTimer, 'menu-action', 'moon'));
   const owned = state.tracks?.find(item => item.id === track.id) || track;
   const visibility = state.visibilityJobs?.get(track.id);
   const visibilityButton = actionButton(visibility?.pending ? 'Сохраняем…' : owned.hidden ? 'Вернуть в библиотеку' : 'Скрыть песню', () => setTrackVisibility(owned, !owned.hidden), 'menu-action', 'hide');
   visibilityButton.disabled = Boolean(visibility?.pending);
   content.append(visibilityButton);
+  content.append(actionButton('Удалить песню', () => confirmDelete(owned), 'menu-action danger', 'trash'));
   if (visibility?.error) content.append(textElement('p', 'action-error', visibility.error));
+}
+
+function openSleepTimer() {
+  const content = openActions('Таймер сна');
+  content.append(textElement('p', 'secondary', state.sleep ? `Музыка играет ${state.sleep.label}.` : 'Когда остановить музыку?'));
+  const choose = minutes => () => {
+    startSleep(minutes); closeSheet($('action-dialog'));
+    if (!$('track-details').open) notice(`Музыка играет ${state.sleep.label}`);
+  };
+  content.append(actionButton('После этой песни', choose(null)));
+  for (const minutes of [15, 30, 60]) content.append(actionButton(`Через ${minutes} минут`, choose(minutes)));
+  if (state.sleep) content.append(actionButton('Выключить таймер', () => { cancelSleep(); closeSheet($('action-dialog')); }, 'menu-action', 'close'));
 }
 
 function choosePlaylist(track) {
@@ -1297,9 +1354,25 @@ function playlistNameForm(playlist = null, track = null) {
   // Let the user focus the field; opening a dialog must not summon or move the keyboard.
 }
 
+function favoriteIds() {
+  return state.tracks.filter(track => state.favorites.has(track.id) && !track.hidden && !track.duplicate_of)
+    .sort((a, b) => (Date.parse(b.added_at) || 0) - (Date.parse(a.added_at) || 0)).slice(0, 500).map(track => track.id);
+}
+
+async function createFavoritesPlaylist() {
+  const owner = state.userId, generation = state.sessionGeneration, ids = favoriteIds();
+  const { playlist } = await request('/api/playlists', { name: 'Избранное' });
+  if (state.userId !== owner || state.sessionGeneration !== generation) return;
+  state.playlists.push(playlist);
+  try { await updatePlaylist(playlist, { track_ids: ids }); }
+  finally { if (state.userId === owner && state.sessionGeneration === generation) renderPlaylists(); }
+}
+
 function renderPlaylists() {
   const fragment = document.createDocumentFragment();
   if (!state.playlists.length) fragment.append(textElement('p', 'section-description', 'Пока нет плейлистов. Создай подборку для дороги, отдыха или тренировок.'));
+  const favorites = favoriteIds();
+  if (!state.playlists.length && favorites.length) fragment.append(actionButton(`Создать из избранного: ${favorites.length} ${plural(favorites.length, ['песня', 'песни', 'песен'])}`, createFavoritesPlaylist, 'chip'));
   for (const playlist of state.playlists) {
     const button = document.createElement('button'); button.className = 'playlist-card';
     button.classList.toggle('selected', playlist.id === state.selectedPlaylist);
@@ -1327,6 +1400,7 @@ function renderPlaylists() {
 
 function openQueue() {
   openActions('Очередь воспроизведения');
+  state.queueLimit = 100;
   state.actionView = 'queue';
   refreshQueueView();
 }
@@ -1372,14 +1446,20 @@ function renderQueue() {
   if (state.preferences.queue.length >= PREFERENCE_LIMIT) content.append(textElement('p', 'section-description', state.preferences.queue.length > PREFERENCE_LIMIT ? `В очереди ${state.preferences.queue.length} песен. Записи сохранены здесь. Убери лишние, чтобы осталось не больше ${PREFERENCE_LIMIT} для синхронизации.` : `Очередь заполнена: ${PREFERENCE_LIMIT} песен. Убери одну, чтобы добавить новую.`));
   if (state.preferences.queue.length || state.preferences.context.length || (state.current && state.preferences.repeat === 'one')) content.append(actionButton('Очистить очередь', clearUpcoming, 'chip'));
   const undo = state.queueUndo;
-  if (undo && undo.revision === state.queueRevision && undo.owner === state.userId && undo.generation === state.sessionGeneration) content.append(actionButton('Отменить очистку', () => restoreUpcoming(undo), 'chip'));
+  if (undo && undo.revision === state.queueRevision && undo.owner === state.userId && undo.generation === state.sessionGeneration && undo.at === undefined) content.append(actionButton('Отменить очистку', () => restoreUpcoming(undo), 'chip'));
   if (state.preferences.repeat !== 'off') content.append(textElement('p', 'queue-repeat', state.preferences.repeat === 'one' ? 'Повтор песни' : 'Повтор подборки'));
-  const upcoming = upcomingPlayback(state.preferences, state.current?.id).filter(item => state.tracks.some(track => track.id === item.id));
+  const tracksById = new Map(state.tracks.map(track => [track.id, track]));
+  const upcoming = upcomingPlayback(state.preferences, state.current?.id).filter(item => tracksById.has(item.id));
+  const undoAt = undo && undo.revision === state.queueRevision && undo.owner === state.userId && undo.generation === state.sessionGeneration ? undo.at : undefined;
+  const undoButton = () => actionButton('Вернуть песню', () => restoreUpcoming(undo), 'chip queue-undo');
+  state.queueRows = upcoming;
   const anchor = state.preferences.contextTrack || state.current?.id;
   let contextIndex = 0;
   if (!upcoming.length) content.append(textElement('p', 'section-description', 'Следующих песен пока нет. Добавь песню через ···.'));
-  for (const item of upcoming) {
-    const track = state.tracks.find(track => track.id === item.id);
+  // Hundreds of rows would freeze the phone at every song change.
+  for (const [position, item] of upcoming.slice(0, state.queueLimit).entries()) {
+    if (position === undoAt) content.append(undoButton());
+    const track = tracksById.get(item.id);
     const entry = textElement('div', `queue-entry queue-song${item.index !== null ? ' queue-item' : ''}`, '');
     if (item.index !== null) entry.dataset.queueIndex = String(item.index);
     const play = item.index !== null ? queueAction('', item.index, track, 'play', () => {
@@ -1431,8 +1511,11 @@ function renderQueue() {
         }));
       }
     }
+    entry.dataset.position = String(position);
     content.append(entry);
   }
+  if (undoAt !== undefined && undoAt >= Math.min(upcoming.length, state.queueLimit)) content.append(undoButton());
+  if (upcoming.length > state.queueLimit) content.append(actionButton(`Показать ещё · ${upcoming.length - state.queueLimit}`, () => { state.queueLimit += 100; renderQueue(); }, 'chip queue-more'));
   previous.replaceChildren(content);
   $('action-body').scrollTop = scrollTop;
   if (hadFocus) {
@@ -1631,6 +1714,31 @@ async function setTrackVisibility(track, hidden, { play = false } = {}) {
     }
   } catch (error) { if (current()) entry.error = error.message; }
   finally { entry.pending = false; if (current()) render(); }
+}
+
+function confirmDelete(track) {
+  const content = openActions('Удалить песню?');
+  content.append(textElement('p', 'secondary', `«${track.title}» исчезнет из библиотеки, избранного, плейлистов и очереди. Сообщение с песней в чате останется. Потом её можно скачать заново.`));
+  content.append(actionButton('Удалить', () => deleteTrack(track), 'menu-action danger', 'trash'));
+  content.append(actionButton('Отмена', () => closeSheet($('action-dialog'))));
+}
+
+async function deleteTrack(track) {
+  const owner = state.userId, generation = state.sessionGeneration;
+  const result = await request('/api/library/delete', { track_id: track.id });
+  if (state.userId !== owner || state.sessionGeneration !== generation) return;
+  const deleted = new Set(result.deleted);
+  if (deleted.has(state.current?.id) && state.audio && !state.audio.paused) stepTrack(1);
+  if (deleted.has(state.current?.id)) {
+    retireAudio(); state.audio?.pause(); state.current = null; state.preview = null;
+    $('now-playing').hidden = true; closeSheet($('track-details'), { immediate: true }); measurePlayer();
+  } else if (deleted.has(state.preview?.id)) closeSheet($('track-details'), { immediate: true });
+  state.tracks = state.tracks.filter(item => !deleted.has(item.id));
+  for (const id of deleted) state.favorites.delete(id);
+  state.playlists = state.playlists.map(playlist => ({ ...playlist, track_ids: playlist.track_ids.filter(id => !deleted.has(id)) }));
+  state.queueUndo = null; state.preferences = validatePreferences(state.preferences, state.tracks); savePreferences();
+  closeSheet($('action-dialog')); refreshQueueView(); renderPlaybackState();
+  renderLibrary(); renderPlaylists(); renderDiscover(); renderHistory(); renderMix();
 }
 
 function searchStorage() { try { return window.localStorage; } catch { return null; } }
@@ -2001,6 +2109,13 @@ $('collection-shuffle').addEventListener('click', toggleShuffle);
 $('collection-play').addEventListener('click', playCollection);
 $('repeat').addEventListener('click', () => { const modes = ['off', 'all', 'one']; state.preferences.repeat = modes[(modes.indexOf(state.preferences.repeat) + 1) % 3]; state.queueUndo = null; savePreferences(); renderPreferences(); refreshQueueView(); });
 $('show-queue').addEventListener('click', openQueue);
+bindQueueSwipe($('action-content'), {
+  canSwipe: row => {
+    const item = state.queueRows?.[Number(row.dataset.position)];
+    return state.actionView === 'queue' && Boolean(item) && !item.repeat && (item.index !== null || item.id !== (state.preferences.contextTrack || state.current?.id));
+  },
+  onRemove: row => { const at = Number(row.dataset.position); removeUpcoming(state.queueRows[at], at); },
+});
 $('library-refresh').addEventListener('click', async () => { const button = $('library-refresh'); button.disabled = true; try { if (await refreshLibrary()) notice('Библиотека обновлена'); } catch (error) { notice(error.message); } finally { button.disabled = false; } });
 $('current-actions').addEventListener('click', () => { if (state.preview) openTrackActions(state.preview, null, state.previewContext.map(id => state.tracks.find(track => track.id === id)).filter(Boolean)); });
 $('close-action').addEventListener('click', () => closeSheet($('action-dialog')));

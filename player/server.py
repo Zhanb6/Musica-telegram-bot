@@ -153,6 +153,12 @@ async def visibility(request):
     return web.json_response(result)
 
 
+async def delete_track(request):
+    data = await body(request)
+    return web.json_response(await asyncio.to_thread(
+        request.app[STATE]["store"].delete_track, request[SESSION]["user_id"], data.get("track_id")))
+
+
 async def available_tracks(request):
     state = request.app[STATE]
     tracks = await asyncio.to_thread(state["store"].tracks, request[SESSION]["user_id"])
@@ -408,6 +414,7 @@ def create_app(config: Config, *, store=None, downloader=None, catalog=None, rec
     app.router.add_post("/api/auth", auth)
     app.router.add_get("/api/library", library)
     app.router.add_post("/api/library/visibility", visibility)
+    app.router.add_post("/api/library/delete", delete_track)
     app.router.add_get("/api/player-state", player_state)
     app.router.add_post("/api/player-state", player_state)
     app.router.add_get("/api/history", listening_history)

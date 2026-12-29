@@ -48,7 +48,7 @@ export function matchesSearch(track, query) {
 
 export function localSearchTracks(tracks, query) {
   if (query.trim().length < 2 || !searchWords(query).length) return [];
-  return tracks.filter(track => track.hidden !== true && matchesSearch(track, query));
+  return tracks.filter(track => track.hidden !== true && !track.duplicate_of && matchesSearch(track, query));
 }
 
 function recentSearches(value) {

@@ -11,8 +11,8 @@ import unicodedata
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
-from bot import history_connection, library_groups, primary_artist
-from player.titles import clean_tracks
+from bot import history_connection, library_groups, primary_artist, song_key
+from player.titles import COMPILATION, clean_tracks, mark_duplicates
 
 
 SESSION_SECONDS = 12 * 3600
@@ -141,6 +141,9 @@ class Store:
                    "performer": track["artist"], "audio_file_id": track["audio_file_id"]}
                 for artist, tracks in library_groups(user_id, self.path)
                 for track in tracks if track["audio_file_id"]]
+        performers = {track["id"]: track["performer"] for track in result}
+        for track in result:
+            track["compilation"] = bool(COMPILATION.search(track["title"]))
         clean_tracks(result)
         with closing(self.connect()) as db:
             rows = db.execute("SELECT video_id,song_key,favorite,sent_at FROM sent_tracks WHERE chat_id=?", (user_id,)).fetchall()
@@ -155,6 +158,7 @@ class Store:
                 track["added_at"] = datetime.fromisoformat(row["sent_at"]).replace(tzinfo=timezone.utc).isoformat()
             except (ValueError, TypeError):
                 track["added_at"] = None
+        mark_duplicates(result, performers)
         return result
 
     def track(self, user_id: int, track_id: str):
@@ -201,6 +205,35 @@ class Store:
                        "ON CONFLICT(user_id,track_id) DO UPDATE SET hidden=excluded.hidden",
                        (user_id, track_id, int(hidden)))
         return {"track_id": track_id, "hidden": hidden}
+
+    def delete_track(self, user_id: int, track_id: str):
+        """Forget a song with its repeated copies. The MP3 message in Telegram stays."""
+        if not isinstance(track_id, str):
+            raise PlayerError(400, "invalid_track", "Выберите песню.")
+        shown = self.track(user_id, track_id).get("duplicate_of") or track_id
+        ids = {track["id"] for track in self.tracks(user_id) if shown in (track["id"], track.get("duplicate_of"))}
+        def identity(row):
+            artist, _, title = (row["song_key"] or "").partition("|")
+            return song_key(row["artist"] or artist, row["title"] or title) or row["song_key"] or row["video_id"]
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("SELECT video_id,song_key,artist,title,message_id,video_file_id FROM sent_tracks "
+                              "WHERE chat_id=? AND audio_file_id IS NOT NULL", (user_id,)).fetchall()
+            # The library shows one copy of a song; the others would come back in its place.
+            keys = {identity(row) for row in rows if row["video_id"] in ids}
+            rows = [row for row in rows if identity(row) in keys]
+            for row in rows:
+                db.execute("UPDATE favorite_copies SET pending_delete=1,desired_favorite=0 WHERE chat_id=? AND source_message_id=?",
+                           (user_id, row["message_id"]))
+                if row["video_file_id"]:
+                    db.execute("UPDATE sent_tracks SET audio_file_id=NULL,favorite=0 WHERE chat_id=? AND video_id=?", (user_id, row["video_id"]))
+                else:
+                    db.execute("DELETE FROM sent_tracks WHERE chat_id=? AND video_id=?", (user_id, row["video_id"]))
+                db.execute("DELETE FROM player_hidden_tracks WHERE user_id=? AND track_id=?", (user_id, row["video_id"]))
+                db.execute("DELETE FROM player_resume WHERE user_id=? AND track_id=?", (user_id, row["video_id"]))
+                db.execute("DELETE FROM player_playlist_items WHERE track_id=? AND playlist_id IN "
+                           "(SELECT id FROM player_playlists WHERE user_id=?)", (row["video_id"], user_id))
+        return {"deleted": [row["video_id"] for row in rows]}
 
     def artist_topics(self, user_id: int, artists: set[str]):
         """Join owned library group names to saved topic keys, including legacy aliases."""
@@ -533,7 +566,8 @@ class Store:
             raise PlayerError(400, "invalid_mix", "Некорректные параметры подборки.")
         seed = seed if seed is not None else datetime.fromtimestamp(self.clock(), timezone.utc).date().isoformat()
         tracks = self.tracks(user_id) if tracks is None else tracks
-        tracks = [track for track in tracks if not track.get("hidden") and track.get("supported") is not False]
+        tracks = [track for track in tracks if not track.get("hidden") and track.get("supported") is not False
+                  and not track.get("compilation") and not track.get("duplicate_of")]
         with closing(self.connect()) as db:
             seconds = dict(db.execute("SELECT track_id,SUM(seconds) FROM player_daily WHERE user_id=? GROUP BY track_id", (user_id,)).fetchall())
         def priority(track):

@@ -2,7 +2,7 @@
 
 import re
 
-from bot import primary_artist
+from bot import primary_artist, song_key
 
 STRONG = (r"official|lyrics?|video|audio|visuali[sz]er|clip|mv|m/v|hd|hq|4k|premiere|"
           r"официальн\w*|премьер\w*|клип\w*|видео\w*|аудио\w*|текст\w*|лирика")
@@ -18,6 +18,11 @@ TAILS = (
 DASH = re.compile(r"\s+[-–—]\s+")
 # Channels that publish other people's songs.
 CHANNEL = re.compile(r"песни с текст\w*|lyrics?", re.IGNORECASE)
+
+# Hour-long uploads of many songs: fine to play on purpose, wrong in a mix.
+COMPILATION = re.compile(
+    r"\b(?:топ|top)[\s-]*\d+\b|\bлучшие\s+(?:песни|треки|хиты)|\bсборник\b|\bвсе\s+(?:песни|треки)\b|"
+    r"\b(?:полный\s+альбом|full\s+album)\b|\bbest\s+(?:songs?|of)\b|\bgreatest\s+hits\b|\b\d+\s+(?:best\s+)?songs?\b", re.IGNORECASE)
 
 
 def name_key(name):
@@ -61,3 +66,13 @@ def clean_tracks(tracks):
         key = name_key(track["performer"])
         if key != name_key(before):
             track["artist"] = groups.get(key) or primary_artist(track["performer"])
+
+
+def mark_duplicates(tracks, original_performers):
+    """Point repeated songs to one shown copy; the others stay playable from playlists and history."""
+    shown = {}
+    # A favorite copy wins, then one whose performer was saved correctly.
+    for track in sorted(tracks, key=lambda item: (not item["favorite"], item["performer"] != original_performers[item["id"]])):
+        key = song_key(track["performer"], track["title"])
+        if key and shown.setdefault(key, track["id"]) != track["id"]:
+            track["duplicate_of"] = shown[key]
