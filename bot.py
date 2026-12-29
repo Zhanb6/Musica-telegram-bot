@@ -552,6 +552,27 @@ def assigned_artist(chat_id: int, artist: str, title: str, db_path: Path = HISTO
     ]))
 
 
+ADDED_COLUMNS = {
+    "favorite_copies": (
+        ("artist", "TEXT"), ("title", "TEXT"), ("delete_started", "INTEGER NOT NULL DEFAULT 0"),
+        ("desired_favorite", "INTEGER"),
+    ),
+    "sent_tracks": (
+        ("artist", "TEXT"), ("title", "TEXT"), ("audio_file_id", "TEXT"), ("video_file_id", "TEXT"),
+        ("message_id", "INTEGER"), ("message_thread_id", "INTEGER"), ("favorite", "INTEGER NOT NULL DEFAULT 0"),
+    ),
+    "retry_batches": (("quality", "TEXT"),),
+}
+
+
+def missing_columns(connection: sqlite3.Connection) -> list[tuple[str, str, str]]:
+    missing = []
+    for table, columns in ADDED_COLUMNS.items():
+        existing = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+        missing += [(table, name, definition) for name, definition in columns if name not in existing]
+    return missing
+
+
 def history_connection(db_path: Path = HISTORY_DB) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(db_path, timeout=10)
@@ -608,26 +629,12 @@ def history_connection(db_path: Path = HISTORY_DB) -> sqlite3.Connection:
         "artist TEXT, title TEXT, "
         "PRIMARY KEY (chat_id, source_message_id))"
     )
-    favorite_columns = {row[1] for row in connection.execute("PRAGMA table_info(favorite_copies)")}
-    for name in ("artist", "title"):
-        if name not in favorite_columns:
-            connection.execute(f"ALTER TABLE favorite_copies ADD COLUMN {name} TEXT")
-    if "delete_started" not in favorite_columns:
-        connection.execute("ALTER TABLE favorite_copies ADD COLUMN delete_started INTEGER NOT NULL DEFAULT 0")
-    if "desired_favorite" not in favorite_columns:
-        connection.execute("ALTER TABLE favorite_copies ADD COLUMN desired_favorite INTEGER")
-    columns = {row[1] for row in connection.execute("PRAGMA table_info(sent_tracks)")}
-    for name in ("artist", "title", "audio_file_id", "video_file_id"):
-        if name not in columns:
-            connection.execute(f"ALTER TABLE sent_tracks ADD COLUMN {name} TEXT")
-    for name in ("message_id", "message_thread_id"):
-        if name not in columns:
-            connection.execute(f"ALTER TABLE sent_tracks ADD COLUMN {name} INTEGER")
-    if "favorite" not in columns:
-        connection.execute("ALTER TABLE sent_tracks ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0")
-    retry_columns = {row[1] for row in connection.execute("PRAGMA table_info(retry_batches)")}
-    if "quality" not in retry_columns:
-        connection.execute("ALTER TABLE retry_batches ADD COLUMN quality TEXT")
+    if missing_columns(connection):
+        # The bot and the player start together: recheck under the write lock.
+        with connection:
+            connection.execute("BEGIN IMMEDIATE")
+            for table, name, definition in missing_columns(connection):
+                connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
     db_path.chmod(0o600)
     return connection
 
@@ -1013,6 +1020,9 @@ async def sync_favorite_copy(
             LOG.warning("Could not copy favorite %s in chat %s: %s", source_id, chat_id, exc)
             if missing_topic(exc):  # The reconcile loop retries into a new topic.
                 forget_topic(chat_id, thread_id)
+            elif "message to copy not found" in str(exc).casefold():
+                # The song was deleted from the chat. A new download gets a new message ID.
+                app.bot_data.setdefault("missing_favorite_sources", set()).add((chat_id, source_id))
             return True
         with closing(history_connection()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -1040,7 +1050,7 @@ async def backfill_favorite_topic(app: Application) -> None:
             "SELECT chat_id, source_message_id FROM favorite_copies "
             "WHERE favorite_message_id=0 AND (desired_favorite=1 OR (desired_favorite IS NULL AND pending_delete=0))"
         ).fetchall())
-    for chat_id, source_id in rows:
+    for chat_id, source_id in rows - app.bot_data.get("missing_favorite_sources", set()):
         try:
             await sync_favorite_copy(app, chat_id, source_id, True, reconcile=True)
         except (sqlite3.Error, OSError, TelegramError) as exc:
@@ -2901,8 +2911,11 @@ async def select_playlist_impl(update: Update, context: ContextTypes.DEFAULT_TYP
         await clear_track_cards(context, job)
         job["auto_loading"] = True
         try:
-            await query.answer("Ищу новые песни…")
-            await query.edit_message_text("Проверяю Mix и ищу новые песни…")
+            await acknowledge(query, "Ищу новые песни…")
+            try:
+                await query.edit_message_text("Проверяю Mix и ищу новые песни…")
+            except TelegramError as exc:
+                LOG.warning("Could not show Mix search progress: %s", exc)
             selected_entries, checked = await collect_auto_playlist(job)
         except (DownloadError, ValueError, OSError, sqlite3.Error) as exc:
             LOG.warning("Could not collect new playlist tracks: %s", exc)
@@ -3079,7 +3092,6 @@ async def select_playlist_impl(update: Update, context: ContextTypes.DEFAULT_TYP
             return
         jobs.pop(job_id)
         await clear_track_cards(context, job)
-        await query.answer()
         selected_entries = [job["entries"][index] for index in sorted(job["selected"])]
         urls = [entry[0] for entry in selected_entries]
         known_keys = {entry[0]: entry[2] for entry in selected_entries}
@@ -3087,6 +3099,7 @@ async def select_playlist_impl(update: Update, context: ContextTypes.DEFAULT_TYP
             update, query, context, urls, media_type, job["source_chat_id"], job["source_message_id"],
             known_keys, job_id=job_id, quality=quality,
         )
+        await acknowledge(query)
         return
     await query.answer()
     if action in {"page", "more"}:
@@ -3096,6 +3109,14 @@ async def select_playlist_impl(update: Update, context: ContextTypes.DEFAULT_TYP
         context, query, job_id, job, mix=True,
         changed_indexes=previous_selected ^ job["selected"], previous_selected=previous_selected,
     )
+
+
+async def acknowledge(query, text: str | None = None) -> None:
+    """Accepted work must survive a late or failed button reply."""
+    try:
+        await query.answer(text)
+    except TelegramError as exc:
+        LOG.warning("Could not acknowledge button: %s", exc)
 
 
 async def send_media(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3233,13 +3254,13 @@ async def send_media_impl(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         format_timer["task"].cancel()
         forget_format_cleanup(format_timer)
     jobs.pop(job_id)
-    await query.answer()
     urls, source_chat_id, source_message_id = job[:3]
     queue_delivery(
         update, query, context, urls, media_type, source_chat_id, source_message_id,
         job[4] if len(job) > 4 else None, job_id=job_id, quality=quality,
         force=len(job) > 6 and job[6],
     )
+    await acknowledge(query)
 
 
 def cancel_markup(job_id: str) -> InlineKeyboardMarkup:
@@ -3303,11 +3324,11 @@ async def retry_download(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if job_id in context.application.bot_data.setdefault("active_batches", {}):
         await query.answer("Повтор уже идёт.")
         return
-    await query.answer()
     queue_delivery(
         update, query, context, job["urls"], job["media_type"], job["chat_id"],
         job["source_message_id"], job["known_keys"], job_id=job_id, quality=job["quality"],
     )
+    await acknowledge(query)
 
 
 async def repeat_download(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3330,14 +3351,15 @@ async def repeat_download(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         await query.answer("Это чужая загрузка.", show_alert=True)
         return
     del repeats[job_id]
-    await query.answer()
     if action == "close":
+        await acknowledge(query)
         await delete_batch_messages(context, job["chat_id"], job["source_message_id"], query.message.message_id)
         return
     queue_delivery(
         update, query, context, job["urls"], job["media_type"], job["chat_id"], job["source_message_id"],
         job["known_keys"], job_id=job_id, quality=job["quality"], force=True,
     )
+    await acknowledge(query)
 
 
 @asynccontextmanager
@@ -3527,10 +3549,10 @@ async def deliver_media(
                                 await move_recent_misc_tracks(
                                     context, source_chat_id, group_artist, misc_thread, thread,
                                 )
-                        except (sqlite3.Error, OSError) as exc:
+                        except Exception as exc:  # Already sent: a retry would duplicate it.
                             LOG.warning("Could not record sent track: %s", exc)
                 success += 1
-            except (DownloadError, ValueError, TelegramError, OSError, sqlite3.Error) as exc:
+            except Exception as exc:  # One broken song must not stop the rest of the batch.
                 LOG.warning("Could not process video %s: %s", url, exc)
                 failed_urls.append(url)
                 failed_numbers.append(index)
@@ -3542,24 +3564,32 @@ async def deliver_media(
             )
             return
         if failed_urls:
-            save_retry_batch(
-                job_id, query.from_user.id, source_chat_id, source_message_id,
-                media_type, failed_urls,
-                {url: known_keys[url] for url in failed_urls if url in known_keys},
-                quality=quality,
-            )
+            markup = retry_markup(job_id)
+            try:
+                save_retry_batch(
+                    job_id, query.from_user.id, source_chat_id, source_message_id,
+                    media_type, failed_urls,
+                    {url: known_keys[url] for url in failed_urls if url in known_keys},
+                    quality=quality,
+                )
+            except (sqlite3.Error, OSError) as exc:  # The summary still names the failed songs.
+                LOG.warning("Could not save retry batch: %s", exc)
+                markup = None
             summary = (
                 f"Отправлено: {success}, уже были в чате: {len(skipped_urls)}. Не получилось: "
                 f"{', '.join(map(str, failed_numbers))}. Повторите только эти ссылки."
             )
-            if not await update_status(summary, retry_markup(job_id)):
+            if not await update_status(summary, markup):
                 # The status message may be gone, so offer the retry in a new one.
                 await context.bot.send_message(
-                    chat_id=query.message.chat_id, text=summary, reply_markup=retry_markup(job_id),
+                    chat_id=query.message.chat_id, text=summary, reply_markup=markup,
                     message_thread_id=getattr(query.message, "message_thread_id", None),
                 )
             return
-        delete_retry_batch(job_id)
+        try:
+            delete_retry_batch(job_id)
+        except (sqlite3.Error, OSError) as exc:
+            LOG.warning("Could not delete retry batch: %s", exc)
         if skipped_urls:
             repeats = context.application.bot_data.setdefault("repeat_batches", {})
             if len(repeats) >= 50:
@@ -3577,7 +3607,8 @@ async def deliver_media(
             context, source_chat_id, source_message_id, query.message.message_id,
         )
     finally:
-        active.pop(job_id, None)
+        if active.get(job_id) is state:  # A quick repeat may already own this ID.
+            active.pop(job_id)
 
 
 def library_text(session: dict) -> str:

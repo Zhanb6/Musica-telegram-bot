@@ -246,22 +246,29 @@ class Store:
             raise PlayerError(404, "not_found", "Плейлист не найден.")
         if not data or set(data) - {"name", "track_ids"}:
             raise PlayerError(400, "invalid_playlist", "Передайте название или список песен.")
-        name = self.playlist_name(data["name"]) if "name" in data else owned["name"]
-        tracks = data.get("track_ids", owned["track_ids"])
+        name = self.playlist_name(data["name"]) if "name" in data else None
+        tracks = data.get("track_ids", [])
         if (not isinstance(tracks, list) or len(tracks) > 500 or any(not isinstance(track, str) for track in tracks)
                 or len(set(tracks)) != len(tracks)):
             raise PlayerError(400, "invalid_playlist", "В плейлисте должно быть до 500 разных песен.")
         # Saved entries may have left the library; they must not block other edits.
-        library_ids = {track["id"] for track in self.tracks(user_id)} | set(owned["track_ids"])
+        library_ids = {track["id"] for track in self.tracks(user_id)} | set(owned["track_ids"]) if tracks else set()
         if any(track not in library_ids for track in tracks):
             raise PlayerError(404, "not_found", "Одна из песен не найдена в вашей MP3-библиотеке.")
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            if not db.execute("SELECT 1 FROM player_playlists WHERE id=? AND user_id=?", (playlist_id, user_id)).fetchone():
+            row = db.execute("SELECT name FROM player_playlists WHERE id=? AND user_id=?", (playlist_id, user_id)).fetchone()
+            if row is None:
                 raise PlayerError(404, "not_found", "Плейлист не найден.")
+            # Write only what was sent: the other half may have changed meanwhile.
+            name = row["name"] if name is None else name
             db.execute("UPDATE player_playlists SET name=?,updated=? WHERE id=? AND user_id=?", (name, self.clock(), playlist_id, user_id))
-            db.execute("DELETE FROM player_playlist_items WHERE playlist_id=?", (playlist_id,))
-            db.executemany("INSERT INTO player_playlist_items VALUES (?,?,?)", ((playlist_id, track, index) for index, track in enumerate(tracks)))
+            if "track_ids" in data:
+                db.execute("DELETE FROM player_playlist_items WHERE playlist_id=?", (playlist_id,))
+                db.executemany("INSERT INTO player_playlist_items VALUES (?,?,?)", ((playlist_id, track, index) for index, track in enumerate(tracks)))
+            else:
+                tracks = [item[0] for item in db.execute(
+                    "SELECT track_id FROM player_playlist_items WHERE playlist_id=? ORDER BY position", (playlist_id,))]
         return {"id": playlist_id, "name": name, "track_ids": tracks}
 
     def delete_playlist(self, user_id: int, playlist_id: str):

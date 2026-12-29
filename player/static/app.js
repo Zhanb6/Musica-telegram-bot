@@ -792,7 +792,7 @@ function resetOwnerPresentation() {
   state.statsRequest++; state.playlists = []; state.favorites = new Set();
   state.selectedArtist = null; state.selectedPlaylist = null; state.onlyFavorites = false;
   state.artistListScrollY = 0; state.playlistListScrollY = 0; state.contextLimitNotice = null;
-  state.hasPlayedCurrent = false; state.resumeBucket = ''; state.queueUndo = null; state.previewContext = [];
+  state.hasPlayedCurrent = false; state.resumeBucket = ''; state.queueUndo = null; state.contextOrder = null; state.previewContext = [];
   $('search').value = ''; $('artist-filter').value = ''; $('favorites-filter').setAttribute('aria-pressed', 'false');
   for (const id of ['history-list', 'mix-list', 'playlist-list', 'playlist-tracks', 'track-rankings', 'artist-rankings', 'action-content', 'action-song']) $(id).replaceChildren();
   $('total-time').textContent = '0 с'; $('stat-summary').textContent = 'Начни с любимой песни';
@@ -1030,14 +1030,37 @@ function restorePreferences() {
 function setContext(ids, applyShuffle = false, current = null) {
   state.queueUndo = null;
   const oversized = new Set(ids).size > PREFERENCE_LIMIT; state.contextLimitNotice = null;
+  const original = ids;
   if (applyShuffle && state.preferences.shuffle) ids = shuffledQueue(ids, current);
   state.preferences = validatePreferences({ ...state.preferences, context: ids, contextTrack: current }, state.tracks);
+  rememberContextOrder(original);
   if (oversized) {
     const message = 'В очередь воспроизведения включены 500 песен из этой подборки, включая выбранную. Остальные можно включить из библиотеки.';
     state.contextLimitNotice = { message, context: state.preferences.context, intent: state.musicIntent }; notice(message);
   }
   savePreferences();
   refreshQueueView(); renderContextLimitNotice();
+}
+
+function contextOrderKey() { return `musica.order.v1.${state.userId}`; }
+
+// The order before shuffling stays on this device; synced preferences hold only the playing order.
+function rememberContextOrder(ids) {
+  state.contextOrder = { ids: [...new Set(ids)], context: state.preferences.context };
+  try { localStorage.setItem(contextOrderKey(), JSON.stringify(state.contextOrder)); } catch {}
+}
+
+function originalContextOrder() {
+  let saved = state.contextOrder;
+  if (!saved) { try { saved = JSON.parse(localStorage.getItem(contextOrderKey())); } catch {} }
+  const context = state.preferences.context, playing = new Set(context);
+  if (!Array.isArray(saved?.ids) || !Array.isArray(saved.context)) return context;
+  const playable = new Set(state.tracks.filter(track => track.supported !== false).map(track => track.id));
+  const started = saved.context.filter(id => playable.has(id));
+  // The full collection may exceed the limit; bring it back only if exactly its songs are playing.
+  if (started.length === playing.size && started.every(id => playing.has(id))) return saved.ids.filter(id => playable.has(id));
+  const known = saved.ids.filter(id => playing.has(id));
+  return known.length === playing.size ? known : context;
 }
 
 function setManualQueue(ids) {
@@ -1864,7 +1887,8 @@ $('playlist-delete').addEventListener('click', () => {
 });
 function toggleShuffle() {
   state.preferences.shuffle = !state.preferences.shuffle;
-  if (state.preferences.shuffle) setContext(shuffledQueue(state.preferences.context, state.preferences.contextTrack), false, state.preferences.contextTrack);
+  const ids = state.preferences.shuffle ? state.preferences.context : originalContextOrder();
+  setContext(ids, true, state.preferences.contextTrack);
   savePreferences(); renderPreferences();
 }
 $('shuffle').addEventListener('click', toggleShuffle);

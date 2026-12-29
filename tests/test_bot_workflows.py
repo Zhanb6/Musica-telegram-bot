@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from mutagen import MutagenError
 from mutagen.mp4 import MP4
 import bot
 from mutagen.id3 import APIC, ID3
@@ -742,6 +743,96 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.fake_bot.sent), 2)
         self.assertEqual(bot.load_retry_batch("0123456789ab")["urls"], [urls[1]])
         self.assertIn("Повторить", self.fake_bot.messages[-1]["reply_markup"].inline_keyboard[0][0].text)
+
+    async def test_unexpected_song_error_does_not_stop_batch(self):
+        urls = [f"https://www.youtube.com/watch?v=video{index:06d}" for index in range(3)]
+
+        def download(url, *args):
+            if url == urls[0]:
+                raise MutagenError("broken tags")
+            return self.download_song(url, *args)
+
+        query = FakeQuery()
+        with patch.object(bot, "download_media", side_effect=download):
+            await bot.deliver_media(query, self.context, urls, "mp3", 7, 88, job_id="0123456789ab")
+        self.assertEqual(len(self.fake_bot.sent), 2)
+        self.assertEqual(bot.load_retry_batch("0123456789ab")["urls"], [urls[0]])
+        self.assertIn("Повторить", query.edits[-1][1].inline_keyboard[0][0].text)
+
+    async def test_busy_database_does_not_hide_batch_result(self):
+        url, busy = "https://www.youtube.com/watch?v=video000001", sqlite3.OperationalError("database is locked")
+        query = FakeQuery()
+        with patch.object(bot, "download_media", side_effect=ValueError("unavailable")), \
+                patch.object(bot, "save_retry_batch", side_effect=busy):
+            await bot.deliver_media(query, self.context, [url], "mp3", 7, 88, job_id="0123456789ab")
+        self.assertIn("Не получилось: 1", query.edits[-1][0])
+        self.assertIsNone(query.edits[-1][1])
+        with patch.object(bot, "download_media", side_effect=self.download_song), \
+                patch.object(bot, "record_sent_track", side_effect=RuntimeError("unexpected")), \
+                patch.object(bot, "delete_retry_batch", side_effect=busy):
+            await bot.deliver_media(FakeQuery(), self.context, [url], "mp3", 7, 88, job_id="0123456789ab")
+        self.assertEqual(len(self.fake_bot.sent), 1)
+        self.assertEqual(self.fake_bot.deleted, [88, 99])
+
+    async def test_failed_button_reply_does_not_lose_download(self):
+        job_id, url = "0123456789ab", "https://www.youtube.com/watch?v=video000001"
+        mix = {
+            "title": "Mix", "entries": [(url, "Artist - Song", "artist|song")], "selected": {0}, "page": 0,
+            "skipped": 0, "reasons": [], "has_more": False, "next_start": 2, "source_chat_id": 7, "source_message_id": 88,
+        }
+        repeat = {"user_id": 42, "chat_id": 7, "source_message_id": 88, "media_type": "mp3",
+                  "quality": "192", "urls": [url], "known_keys": {}}
+        bot.save_retry_batch(job_id, 42, 7, 88, "mp3", [url], {})
+        self.context.user_data.update(jobs={job_id: ([url], 7, 88)}, mixes={job_id: mix})
+        self.context.application.bot_data["repeat_batches"] = {job_id: repeat}
+        for handler, query in (
+            (bot.send_media, FakeQuery(f"quality:{job_id}:mp3:192")),
+            (bot.select_playlist, self.result_query(f"mix:{job_id}:quality:mp3:192")),
+            (bot.select_playlist, self.result_query(f"mix:{job_id}:auto:mp3")),
+            (bot.repeat_download, FakeQuery(f"repeat:{job_id}:run")),
+            (bot.retry_download, FakeQuery(f"retry:{job_id}:run")),
+        ):
+            for error in (bot.BadRequest("Query is too old"), bot.NetworkError("timeout")):
+                with self.subTest(handler=handler.__name__, error=str(error)):
+                    self.context.application.bot_data["active_batches"] = {}
+                    self.context.user_data["jobs"][job_id] = ([url], 7, 88)
+                    self.context.user_data["mixes"][job_id] = {**mix, "selected": {0}}
+                    self.context.application.bot_data["repeat_batches"][job_id] = repeat
+                    query.answer = AsyncMock(side_effect=error)
+                    if query.data.endswith(":auto:mp3"):  # The progress text is optional too.
+                        query.edit_message_text = AsyncMock(side_effect=error)
+                    with patch.object(bot, "queue_delivery") as queued:
+                        await handler(SimpleNamespace(callback_query=query), self.context)
+                    queued.assert_called_once()
+
+    async def test_finished_batch_keeps_newer_run_with_same_id_active(self):
+        job_id, newer = "0123456789ab", {"cancelled": False, "user_id": 42}
+        active = self.context.application.bot_data.setdefault("active_batches", {})
+
+        def download(*args):
+            active[job_id] = newer
+            return self.download_song(*args)
+
+        with patch.object(bot, "download_media", side_effect=download):
+            await bot.deliver_media(
+                FakeQuery(), self.context, ["https://www.youtube.com/watch?v=video000001"], "mp3", 7, 88, job_id=job_id)
+        self.assertIs(active[job_id], newer)
+
+    async def test_favorite_deleted_from_chat_is_not_copied_forever(self):
+        bot.record_sent_track(7, "https://www.youtube.com/watch?v=video000001", "A", "Song", self.db,
+                              file_id="saved", message_id=123)
+        bot.set_favorite(7, 123, True)
+        copy = self.fake_bot.copy_message
+        self.fake_bot.copy_message = AsyncMock(side_effect=bot.BadRequest("Message to copy not found"))
+        for _ in range(3):
+            await bot.backfill_favorite_topic(self.context.application)
+        self.assertEqual(self.fake_bot.copy_message.await_count, 1)
+        self.assertEqual(len(bot.favorite_tracks(7)), 1)
+        self.fake_bot.copy_message = copy
+        bot.record_sent_track(7, "https://www.youtube.com/watch?v=video000001", "A", "Song", self.db,
+                              file_id="new", message_id=124)
+        await bot.backfill_favorite_topic(self.context.application)
+        self.assertEqual([sent["message_id"] for sent in self.fake_bot.copies], [124])
 
     async def test_deleted_topic_is_recreated_for_download(self):
         with closing(bot.history_connection()) as connection, connection:

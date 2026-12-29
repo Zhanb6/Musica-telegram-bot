@@ -268,6 +268,25 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PlayerError):
             self.store.update_playlist(42, playlist["id"], {"track_ids": ["foreign0001"]})
 
+    async def test_playlist_edits_keep_concurrent_changes(self):
+        playlist = self.store.create_playlist(42, "Old")["id"]
+        read = self.store.playlists
+
+        def change_after_read(change):
+            def playlists(user_id):
+                result = read(user_id)
+                with closing(self.store.connect()) as db, db:
+                    db.execute(*change)
+                return result
+            return patch.object(self.store, "playlists", playlists)
+
+        with change_after_read(("INSERT INTO player_playlist_items VALUES (?,'video000071',0)", (playlist,))):
+            result = self.store.update_playlist(42, playlist, {"name": "New"})
+        self.assertEqual(result, {"id": playlist, "name": "New", "track_ids": ["video000071"]})
+        with change_after_read(("UPDATE player_playlists SET name='Newer' WHERE id=?", (playlist,))):
+            self.store.update_playlist(42, playlist, {"track_ids": []})
+        self.assertEqual(read(42), [{"id": playlist, "name": "Newer", "track_ids": []}])
+
     async def test_cached_song_does_not_wait_for_another_download(self):
         release = asyncio.Event()
 

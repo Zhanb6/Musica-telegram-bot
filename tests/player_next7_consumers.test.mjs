@@ -86,6 +86,38 @@ test('queue capacity rejects request501 without dropping existing requests; lega
   context.setContext(tracks.map(t => t.id), false, 'song-600'); assert.equal(state.preferences.context.length, 500); assert.equal(state.preferences.contextTrack, 'song-600'); assert.ok(state.preferences.context.includes('song-600')); assert.match(notices.at(-1), /включая выбранную/);
 });
 
+test('turning shuffle off restores the original order, also after reopening', () => {
+  const ids = ['a', 'b', 'c', 'd']; const stored = new Map();
+  const state = { userId: '7', tracks: ids.map(id => ({ id })), preferences: { queue: [], context: [], contextTrack: null, shuffle: false, repeat: 'off', sort: 'recent' } };
+  const context = vm.createContext({ state, PREFERENCE_LIMIT: 500, validatePreferences, shuffledQueue: (queue, current) => [current, ...queue.filter(id => id !== current).reverse()], notice() {}, renderContextLimitNotice() {}, savePreferences() {}, refreshQueueView() {}, renderPreferences() {},
+    localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) } });
+  vm.runInContext(section('function setContext(', '\nfunction renderPreferences(') + section('function toggleShuffle(', "\n$('shuffle')"), context);
+  const order = () => Array.from(state.preferences.context);
+  context.setContext(ids, true, 'b'); context.toggleShuffle(); assert.deepEqual(order(), ['b', 'd', 'c', 'a']);
+  state.contextOrder = null; context.toggleShuffle();
+  assert.deepEqual(order(), ids); assert.equal(state.preferences.contextTrack, 'b');
+  state.preferences.shuffle = true; context.setContext(ids, true, 'c'); assert.deepEqual(order(), ['c', 'd', 'b', 'a']);
+  context.toggleShuffle(); assert.deepEqual(order(), ids);
+  // A cleared queue stays empty; a collection from another device gets no extra songs.
+  for (const other of [[], ['c', 'a']]) { state.preferences = { ...state.preferences, shuffle: true, context: other, contextTrack: null }; context.toggleShuffle(); assert.deepEqual(order(), [...other].sort()); context.setContext(ids); }
+});
+
+test('shuffle off with more than500 songs restores the collection but never adds songs from another one', () => {
+  const ids = Array.from({ length: 1000 }, (_, i) => `s${i}`);
+  const state = { userId: '7', tracks: ids.map(id => ({ id })), preferences: { queue: [], context: [], contextTrack: null, shuffle: true, repeat: 'off', sort: 'recent' } };
+  const context = vm.createContext({ state, PREFERENCE_LIMIT: 500, validatePreferences, shuffledQueue: (queue, current) => [current, ...queue.filter(id => id !== current).reverse()], notice() {}, renderContextLimitNotice() {}, savePreferences() {}, refreshQueueView() {}, renderPreferences() {}, localStorage: { getItem() { throw new Error('off'); }, setItem() { throw new Error('off'); } } });
+  vm.runInContext(section('function setContext(', '\nfunction renderPreferences(') + section('function toggleShuffle(', "\n$('shuffle')"), context);
+  const order = () => Array.from(state.preferences.context);
+  context.setContext(ids, true, 's1'); assert.equal(order().includes('s2'), false);
+  state.tracks = state.tracks.filter(track => track.id !== 's999'); state.preferences = validatePreferences(state.preferences, state.tracks);
+  context.toggleShuffle(); assert.equal(order().length, 500); assert.equal(order()[order().indexOf('s1') + 1], 's2');
+  state.preferences.shuffle = true; context.setContext(ids, true, 's1');
+  const synced = ids.filter((_, i) => i % 2 === 0); state.preferences = { ...state.preferences, context: [...synced].reverse(), contextTrack: 's0' };
+  context.toggleShuffle(); assert.deepEqual(order(), synced);
+  state.preferences.shuffle = true; context.setContext(['s1', 's2', 's3', 's4'], true, 's1');
+  state.preferences.context = ['s1', 's4', 's2']; context.toggleShuffle(); assert.deepEqual(order(), ['s1', 's2', 's4']);
+});
+
 test('actual422 media diagnosis shows Telegram20MB reason and does not overwrite a newer failure', async () => {
   const track = { id: 'a' }, failure = { message: 'generic' };
   const state = { userId: '777', sessionGeneration: 1, csrf: 'token', trackErrors: new Map([['a', failure]]) };
