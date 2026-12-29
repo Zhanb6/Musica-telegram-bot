@@ -747,6 +747,40 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bot.load_retry_batch("0123456789ab")["urls"], [urls[1]])
         self.assertIn("Повторить", self.fake_bot.messages[-1]["reply_markup"].inline_keyboard[0][0].text)
 
+    async def test_batch_result_survives_telegram_outage(self):
+        url, job_id = "https://www.youtube.com/watch?v=video000001", "0123456789ab"
+
+        def stored_active():
+            with closing(bot.history_connection()) as connection:
+                return connection.execute("SELECT active FROM retry_batches WHERE job_id=?", (job_id,)).fetchone()[0]
+
+        async def run(outage):
+            query, waits = FakeQuery(), []
+            edit = query.edit_message_text
+
+            async def flaky(text, **options):
+                if "Не получилось" in text and len(waits) < outage:
+                    raise bot.NetworkError("offline")
+                return await edit(text, **options)
+
+            async def sleep(delay):
+                waits.append(delay)
+                self.assertEqual(stored_active(), 1)
+
+            query.edit_message_text = flaky
+            with patch.object(bot, "download_media", side_effect=ValueError("unavailable")), \
+                    patch.object(bot.asyncio, "sleep", side_effect=sleep):
+                await bot.deliver_media(query, self.context, [url], "mp3", 7, 88, job_id=job_id)
+            return query, waits
+
+        query, waits = await run(3)
+        self.assertEqual(waits, [2, 10, 30])
+        self.assertIn("Не получилось: 1", query.edits[-1][0])
+        self.assertEqual(stored_active(), 0)
+        with patch.object(self.fake_bot, "send_message", side_effect=bot.NetworkError("offline"), create=True):
+            await run(1000)
+        self.assertEqual(stored_active(), 1)  # The next start offers it again.
+
     async def test_unexpected_song_error_does_not_stop_batch(self):
         urls = [f"https://www.youtube.com/watch?v=video{index:06d}" for index in range(3)]
 

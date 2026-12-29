@@ -297,6 +297,22 @@ async def retry_track_request(action):
             await asyncio.sleep(delay.total_seconds() if hasattr(delay, "total_seconds") else delay)
 
 
+async def retry_network(action):
+    """The result of a finished batch is worth waiting for Telegram for about nine minutes."""
+    for delay in (2, 10, 30, 60, 120, 300, None):
+        try:
+            return await action()
+        except RetryAfter as exc:
+            if delay is None:
+                raise
+            wait = exc.retry_after
+            delay = wait.total_seconds() if hasattr(wait, "total_seconds") else float(wait)
+        except NetworkError as exc:
+            if delay is None or isinstance(exc, BadRequest):
+                raise
+        await asyncio.sleep(delay)
+
+
 async def send_track_message(context, **payload):
     return await retry_track_request(lambda: context.bot.send_message(**payload))
 
@@ -3354,10 +3370,14 @@ def repeat_markup(job_id: str) -> InlineKeyboardMarkup:
     ]])
 
 
-async def delete_batch_messages(context, chat_id: int, source_message_id: int, status_message_id: int) -> None:
+async def delete_batch_messages(
+    context, chat_id: int, source_message_id: int, status_message_id: int, *, patient=False,
+) -> None:
     for message_id in (source_message_id, status_message_id):
+        def delete(message_id=message_id):
+            return context.bot.delete_message(chat_id=chat_id, message_id=message_id)
         try:
-            await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
+            await (retry_network(delete) if patient else delete())
         except TelegramError as exc:
             LOG.warning("Could not delete batch message %s in chat %s: %s", message_id, chat_id, exc)
 
@@ -3558,6 +3578,16 @@ async def deliver_media(
             LOG.warning("Could not update download status: %s", exc)
             return False
 
+    async def final_status(text, markup) -> bool:
+        try:
+            await retry_network(lambda: query.edit_message_text(text, reply_markup=markup))
+            return True
+        except TelegramError as exc:
+            if "not modified" in str(exc).casefold():
+                return True  # A timed out attempt had reached Telegram.
+            LOG.warning("Could not show batch result %s: %s", job_id, exc)
+            return False
+
     store_batch(urls)
     try:
         me = await context.bot.get_me()
@@ -3692,7 +3722,8 @@ async def deliver_media(
             return
         if failed_urls:
             # Without a saved batch the summary still names the failed songs.
-            markup = retry_markup(job_id) if store_batch(failed_urls, running=False) else None
+            # It stays active until the summary is delivered, so a restart can still offer it.
+            markup = retry_markup(job_id) if store_batch(failed_urls) else None
             failures = "; ".join(
                 f"{', '.join(map(str, numbers))} ({reason})" for reason, numbers in failed_numbers.items()
             )
@@ -3700,12 +3731,18 @@ async def deliver_media(
                 f"Отправлено: {success}, уже были в чате: {len(skipped_urls)}. Не получилось: "
                 f"{failures}. Повторите только эти ссылки."
             )
-            if not await update_status(summary, markup):
+            if not await final_status(summary, markup):
                 # The status message may be gone, so offer the retry in a new one.
-                await context.bot.send_message(
-                    chat_id=query.message.chat_id, text=summary, reply_markup=markup,
-                    message_thread_id=getattr(query.message, "message_thread_id", None),
-                )
+                try:
+                    await retry_network(lambda: context.bot.send_message(
+                        chat_id=query.message.chat_id, text=summary, reply_markup=markup,
+                        message_thread_id=getattr(query.message, "message_thread_id", None),
+                    ))
+                except TelegramError as exc:
+                    LOG.warning("Batch result %s was not delivered: %s", job_id, exc)
+                    return
+            if markup:
+                store_batch(failed_urls, running=False)
             return
         store_batch([])
         if skipped_urls:
@@ -3719,10 +3756,10 @@ async def deliver_media(
             summary = "Эта песня уже есть в чате." if len(urls) == 1 else (
                 f"Отправлено: {success}. Уже были в чате: {len(skipped_urls)}."
             )
-            await update_status(f"{summary} Если сообщение удалено, скачайте заново.", repeat_markup(job_id))
+            await final_status(f"{summary} Если сообщение удалено, скачайте заново.", repeat_markup(job_id))
             return
         await delete_batch_messages(
-            context, source_chat_id, source_message_id, query.message.message_id,
+            context, source_chat_id, source_message_id, query.message.message_id, patient=True,
         )
     finally:
         if active.get(job_id) is state:  # A quick repeat may already own this ID.
