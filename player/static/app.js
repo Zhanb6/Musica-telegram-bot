@@ -218,7 +218,6 @@ function renderLibrary() {
     const art = textElement('span', 'track-art', ''); art.setAttribute('aria-hidden', 'true'); decorateTrackArt(art, group.tracks[0]);
     const copy = textElement('span', 'artist-card-copy', '');
     copy.append(textElement('strong', 'artist-card-name', group.name), textElement('span', 'artist-card-count', `${group.tracks.length} ${plural(group.tracks.length, ['песня', 'песни', 'песен'])}`));
-    if (state.artistTopics.has(group.name)) copy.append(textElement('span', 'artist-topic-badge', 'Тема в Telegram'));
     card.append(art, copy, icon('arrow'));
     card.setAttribute('aria-label', `Открыть артиста: ${group.name}, ${group.tracks.length} ${plural(group.tracks.length, ['песня', 'песни', 'песен'])}`);
     card.addEventListener('click', () => { state.artistListScrollY = pageScrollPosition().y; state.selectedArtist = group.id; renderLibrary(); $('artist-detail').scrollIntoView({ block: 'start', behavior: 'instant' }); });
@@ -235,9 +234,6 @@ function renderLibrary() {
   if (threadId) $('open-artist-topic').href = `https://t.me/Musica_Downloadbot/${threadId}`;
   $('artist-detail-title').textContent = state.selectedArtist || '';
   $('artist-detail-count').textContent = `${visibleTracks.length} ${plural(visibleTracks.length, ['песня', 'песни', 'песен'])} с учётом фильтров`;
-  $('visible-count').textContent = showingArtists
-    ? `${groups.length} ${plural(groups.length, ['артист', 'артиста', 'артистов'])}`
-    : `${visibleTracks.length} ${plural(visibleTracks.length, ['песня', 'песни', 'песен'])}`;
   $('library-empty').hidden = (showingArtists ? groups.length : visibleTracks.length) > 0;
   const filtered = state.tracks.length > 0;
   $('empty-title').textContent = state.onlyFavorites && !search && !artist ? 'Сохрани любимые песни' : filtered ? 'Ничего не нашлось' : 'Пока нет музыки';
@@ -261,9 +257,10 @@ function renderCollectionHeader(showingArtists) {
   $('library-title').textContent = title;
   $('collection-kicker').textContent = artist && !state.onlyHidden && !favorite ? 'Темы в Telegram' : '';
   renderCollectionArt(favorite, artist);
-  $('library-description').textContent = state.onlyHidden ? 'Их можно слушать или вернуть в библиотеку.' : favorite || artist ? '' : 'Все сохранённые песни';
+  $('library-description').textContent = state.onlyHidden ? 'Их можно слушать или вернуть в библиотеку.' : '';
   const count = state.collectionTracks.length;
-  $('library-count').textContent = `${count} ${plural(count, ['песня', 'песни', 'песен'])}`;
+  const artists = showingArtists ? new Set(state.collectionTracks.map(track => track.artist)).size : 0;
+  $('library-count').textContent = `${artists ? `${artists} ${plural(artists, ['артист', 'артиста', 'артистов'])} · ` : ''}${count} ${plural(count, ['песня', 'песни', 'песен'])}`;
   renderCollectionPlayback();
 }
 
@@ -1164,15 +1161,16 @@ async function refreshLibrary() {
   return true;
 }
 
-function actionButton(label, operation, className = 'menu-action') {
+function actionButton(label, operation, className = 'menu-action', iconName = null) {
   const button = textElement('button', className, label);
   button.type = 'button';
+  if (iconName) { button.classList.add('menu-row'); button.prepend(icon(iconName)); }
   button.addEventListener('click', async () => {
     button.disabled = true;
-    const label = button.textContent; button.textContent = 'Подожди…';
+    const content = [...button.childNodes]; button.textContent = 'Подожди…';
     try { await operation(); }
     catch (error) { actionError(error.message); }
-    finally { button.disabled = false; button.textContent = label; }
+    finally { button.disabled = false; button.replaceChildren(...content); }
   });
   return button;
 }
@@ -1215,29 +1213,29 @@ function openTrackActions(track, playlistId = null, queue = state.filtered) {
     const result = await request('/api/favorites', { track_id: track.id, favorite: !state.favorites.has(track.id) });
     state.favorites = new Set(result.track_ids);
     renderLibrary(); renderPlaylists(); updateTrackDetails(); openTrackActions(track, playlistId, queue);
-  }));
-  const owned = state.tracks?.find(item => item.id === track.id) || track;
-  const visibility = state.visibilityJobs?.get(track.id);
-  const visibilityButton = actionButton(visibility?.pending ? 'Сохраняем…' : owned.hidden ? 'Вернуть в библиотеку' : 'Скрыть песню', () => setTrackVisibility(owned, !owned.hidden));
-  visibilityButton.disabled = Boolean(visibility?.pending);
-  content.append(visibilityButton);
-  if (visibility?.error) content.append(textElement('p', 'action-error', visibility.error));
+  }, 'menu-action', 'heart'));
   if (track.supported !== false) content.append(actionButton('Играть следующей', () => {
     noteMusicSelection(); setManualQueue([track.id, ...state.preferences.queue]); openQueue();
-  }));
+  }, 'menu-action', 'next'));
   if (track.supported !== false) content.append(actionButton('Добавить в очередь', () => {
     noteMusicSelection();
     setManualQueue([...state.preferences.queue, track.id]);
     openQueue();
-  }));
-  content.append(actionButton('Открыть плеер', () => { closeSheet($('action-dialog'), { immediate: true }); openFullPlayer(track, queue); }));
-  content.append(actionButton('Добавить в плейлист', () => choosePlaylist(track)));
+  }, 'menu-action', 'list'));
+  content.append(actionButton('Добавить в плейлист', () => choosePlaylist(track), 'menu-action', 'plus'));
+  content.append(actionButton('Открыть плеер', () => { closeSheet($('action-dialog'), { immediate: true }); openFullPlayer(track, queue); }, 'menu-action', 'play'));
   if (playlistId) content.append(actionButton('Убрать из этого плейлиста', async () => {
     const playlist = state.playlists.find(item => item.id === playlistId);
     if (!playlist) return;
     await updatePlaylist(playlist, { track_ids: playlist.track_ids.filter(id => id !== track.id) });
     closeSheet($('action-dialog')); renderPlaylists();
-  }));
+  }, 'menu-action', 'close'));
+  const owned = state.tracks?.find(item => item.id === track.id) || track;
+  const visibility = state.visibilityJobs?.get(track.id);
+  const visibilityButton = actionButton(visibility?.pending ? 'Сохраняем…' : owned.hidden ? 'Вернуть в библиотеку' : 'Скрыть песню', () => setTrackVisibility(owned, !owned.hidden), 'menu-action', 'hide');
+  visibilityButton.disabled = Boolean(visibility?.pending);
+  content.append(visibilityButton);
+  if (visibility?.error) content.append(textElement('p', 'action-error', visibility.error));
 }
 
 function choosePlaylist(track) {
@@ -1249,11 +1247,11 @@ function choosePlaylist(track) {
     const button = actionButton(`${playlist.name}${present ? ' · уже добавлено' : ''}`, async () => {
       await updatePlaylist(playlist, { track_ids: [...playlist.track_ids, track.id] });
       choosePlaylist(track); renderPlaylists();
-    });
+    }, 'menu-action', 'list');
     button.disabled = present;
     content.append(button);
   }
-  content.append(actionButton('Новый плейлист', () => playlistNameForm(null, track)));
+  content.append(actionButton('Новый плейлист', () => playlistNameForm(null, track), 'menu-action', 'plus'));
 }
 
 async function updatePlaylist(playlist, changes) {
@@ -1956,7 +1954,6 @@ $('collection-shuffle').addEventListener('click', toggleShuffle);
 $('collection-play').addEventListener('click', playCollection);
 $('repeat').addEventListener('click', () => { const modes = ['off', 'all', 'one']; state.preferences.repeat = modes[(modes.indexOf(state.preferences.repeat) + 1) % 3]; state.queueUndo = null; savePreferences(); renderPreferences(); refreshQueueView(); });
 $('show-queue').addEventListener('click', openQueue);
-$('library-queue').addEventListener('click', openQueue);
 $('library-refresh').addEventListener('click', async () => { const button = $('library-refresh'); button.disabled = true; try { if (await refreshLibrary()) notice('Библиотека обновлена'); } catch (error) { notice(error.message); } finally { button.disabled = false; } });
 $('current-actions').addEventListener('click', () => { if (state.preview) openTrackActions(state.preview, null, state.previewContext.map(id => state.tracks.find(track => track.id === id)).filter(Boolean)); });
 $('close-action').addEventListener('click', () => closeSheet($('action-dialog')));
