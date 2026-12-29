@@ -268,6 +268,29 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PlayerError):
             self.store.update_playlist(42, playlist["id"], {"track_ids": ["foreign0001"]})
 
+    async def test_lyrics_are_owned_loaded_once_and_not_saved_after_a_failure(self):
+        calls, answers = [], [PlayerError(502, "lyrics_unavailable", "Нет ответа."), ([{"time": 1.5, "text": "one"}], True)]
+
+        class Provider:
+            async def find(self, *args):
+                calls.append(args)
+                answer = answers.pop(0)
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer
+
+        self.app[STATE]["lyrics"] = Provider()
+        path = "/api/lyrics/video000071"
+        self.assertEqual((await self.client.get(path)).status, 401)
+        with patch.object(self.app[STATE]["cache"], "duration", return_value=214.0):
+            self.assertEqual((await self.client.get(path, headers=self.headers)).status, 502)
+            for _ in range(2):
+                response = await self.client.get(path, headers=self.headers)
+                self.assertEqual(await response.json(), {"lines": [{"time": 1.5, "text": "one"}], "synced": True})
+        self.assertEqual(calls, [("Artist", "Song", 214.0)] * 2)
+        stranger = await self.login(43)
+        self.assertEqual((await self.client.get(path, headers=stranger)).status, 404)
+
     async def test_audio_lookup_is_owned_and_does_not_build_the_library(self):
         with patch.object(self.store, "tracks", side_effect=AssertionError("whole library")):
             self.assertEqual(self.store.audio_file_id(42, "video000071"), self.audio_id("video000071"))

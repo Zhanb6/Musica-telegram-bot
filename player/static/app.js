@@ -6,6 +6,7 @@ import { bindQueueDrag } from './queue_drag.mjs';
 import { pageScrollPosition, scrollPageTo } from './modal_scroll.mjs';
 import { bindBackGesture } from './navigation.mjs';
 import { bindSheetGestures, openSheet, closeSheet } from './sheet_gestures.mjs';
+import { activeLyric } from './lyrics.mjs';
 import { youtubeCover, collectionCovers } from './artwork.mjs';
 import { PlaybackReporter, SerialTransport, scopedTransport } from './telemetry.mjs';
 import { previewPlayback } from './preview.mjs';
@@ -21,6 +22,7 @@ const state = {
   csrf: null, sessionGeneration: 0, sync: null, resume: null, localResume: null, resumeBucket: '', hasPlayedCurrent: false, mediaLastPosition: 0, trackErrors: new Map(), tracks: [], filtered: [], collectionTracks: [], tab: 'artists', period: '7d',
   current: null, currentFromQueue: false, audio: null, reporter: null, detachAudio: null, generation: 0, allowAutoAdvance: false, finishPlayback: null,
   seeking: false, seekTarget: null, statsRequest: 0,
+  lyricsOpen: false, lyricsCache: new Map(), lyricsShown: null, lyricsLine: -1, lyricsTouched: 0,
   userId: null, preferences: { queue: [], context: [], contextTrack: null, shuffle: false, repeat: 'off', sort: 'recent' },
   libraryChild: null, history: { items: [], cursor: null, loaded: false, pending: false, request: 0, error: '' }, mix: { ids: [], seed: '', pending: false, request: 0, error: '' }, queueDragCleanups: [], queueUndo: null, recognition: null, recognitionEpoch: 0, recognitionAbort: null, selectedArtist: null, artistListScrollY: 0, playlistListScrollY: 0, artistTopics: new Map(), preview: null, previewContext: [], previewFollowsCurrent: false, actionView: null, queueRevision: 0, favorites: new Set(), onlyFavorites: false, onlyHidden: false, hiddenReturnFilters: null, visibilityJobs: new Map(), playlists: [], selectedPlaylist: null, searchRequest: 0, searchQuery: '', searchResults: [], searchRecents: [], searchFlight: null, musicIntent: 0, addJobs: new Map(),
 };
@@ -579,7 +581,7 @@ function updateTrackDetails() {
   $('full-favorite').classList.toggle('favorite', favorite);
   $('full-favorite').setAttribute('aria-label', favorite ? 'Убрать из избранного' : 'Добавить в избранное');
   $('full-favorite').setAttribute('aria-pressed', String(favorite));
-  renderFullProgress(); renderTrackFailure(); renderContextLimitNotice();
+  renderLyrics(); renderFullProgress(); renderTrackFailure(); renderContextLimitNotice();
 }
 
 function renderFullProgress() {
@@ -593,6 +595,57 @@ function renderFullProgress() {
   $('full-seek').setAttribute('aria-valuetext', `${clock(preview.position)} из ${clock(preview.duration)}`);
   const status = preview.isCurrent ? $('player-status').textContent : state.preview.supported === false ? state.preview.reason || 'Аудио недоступно' : 'Нажми ▶, чтобы начать';
   $('full-status').textContent = ['Играет', 'Пауза'].includes(status) ? '' : status;
+  highlightLyric(preview);
+}
+
+function renderLyrics() {
+  const panel = $('lyrics-panel'), track = state.preview;
+  panel.hidden = !state.lyricsOpen; $('full-player-art').hidden = state.lyricsOpen;
+  $('show-lyrics').setAttribute('aria-pressed', String(state.lyricsOpen));
+  if (!state.lyricsOpen || !track) return;
+  if (!state.lyricsCache.has(track.id)) loadLyrics(track);
+  const entry = state.lyricsCache.get(track.id);
+  if (state.lyricsShown === entry) return;
+  state.lyricsShown = entry; state.lyricsLine = -1; state.lyricsTouched = 0;
+  panel.classList.toggle('lyrics-plain', !entry.synced);
+  if (entry.lines?.length) {
+    panel.replaceChildren(...entry.lines.map(line => textElement('p', '', line.text || (entry.synced ? '♪' : ''))));
+    if (!entry.synced) panel.prepend(textElement('p', 'lyrics-note', 'Для этой записи нет точного времени строк.'));
+  } else {
+    panel.replaceChildren(textElement('p', 'lyrics-note', entry.error || (entry.lines ? 'Текст этой песни не найден.' : 'Ищем текст…')));
+    if (entry.error) {
+      const retry = textElement('button', 'chip', 'Повторить'); retry.type = 'button';
+      retry.addEventListener('click', () => { state.lyricsCache.delete(track.id); renderLyrics(); });
+      panel.append(retry);
+    }
+  }
+  panel.scrollTop = 0;
+}
+
+async function loadLyrics(track) {
+  const cache = state.lyricsCache; cache.set(track.id, {});
+  let entry;
+  try { entry = await request(`/api/lyrics/${encodeURIComponent(track.id)}`); }
+  catch (error) { entry = { error: error.message }; }
+  if (cache !== state.lyricsCache) return;
+  cache.set(track.id, entry);
+  if (state.preview?.id === track.id) { renderLyrics(); renderFullProgress(); }
+}
+
+function highlightLyric(preview) {
+  const entry = state.lyricsShown;
+  if (!state.lyricsOpen || !entry?.synced || state.lyricsCache.get(state.preview.id) !== entry) return;
+  const position = state.seeking && state.seekTarget !== null ? state.seekTarget : preview.position;
+  const index = preview.isCurrent ? activeLyric(entry.lines, position) : -1;
+  if (index === state.lyricsLine) return;
+  const panel = $('lyrics-panel'), line = panel.children[index];
+  panel.children[state.lyricsLine]?.classList.remove('lyric-active');
+  state.lyricsLine = index;
+  if (!line) return;
+  line.classList.add('lyric-active');
+  if (Date.now() - state.lyricsTouched < 3000) return;  // The listener is reading another part.
+  const smooth = !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  panel.scrollTo({ top: line.offsetTop - (panel.clientHeight - line.offsetHeight) / 2, behavior: smooth ? 'smooth' : 'auto' });
 }
 
 function resumeBackgroundPlayback() {
@@ -796,6 +849,7 @@ function resetOwnerPresentation() {
   state.selectedArtist = null; state.selectedPlaylist = null; state.onlyFavorites = false;
   state.artistListScrollY = 0; state.playlistListScrollY = 0; state.contextLimitNotice = null;
   state.hasPlayedCurrent = false; state.resumeBucket = ''; state.queueUndo = null; state.contextOrder = null; state.previewContext = [];
+  state.lyricsOpen = false; state.lyricsCache = new Map(); state.lyricsShown = null; $('lyrics-panel').replaceChildren();
   $('search').value = ''; $('artist-filter').value = ''; $('favorites-filter').setAttribute('aria-pressed', 'false');
   for (const id of ['history-list', 'mix-list', 'playlist-list', 'playlist-tracks', 'track-rankings', 'artist-rankings', 'action-content', 'action-song']) $(id).replaceChildren();
   $('total-time').textContent = '0 с'; $('stat-summary').textContent = 'Начни с любимой песни';
@@ -1968,6 +2022,11 @@ $('full-favorite').addEventListener('click', async () => {
   } catch (error) { $('output-status').textContent = error.message; $('output-status').hidden = false; }
   finally { $('full-favorite').disabled = false; }
 });
+$('show-lyrics').addEventListener('click', () => {
+  state.lyricsOpen = !state.lyricsOpen; state.lyricsShown = null;
+  renderLyrics(); renderFullProgress();
+});
+for (const name of ['touchmove', 'wheel']) $('lyrics-panel').addEventListener(name, () => { state.lyricsTouched = Date.now(); }, { passive: true });
 $('output-device').addEventListener('click', () => {
   if (state.preview?.id !== state.current?.id || !state.audio) return;
   const guidance = () => { $('output-status').textContent = 'Выбери AirPlay или Bluetooth в Пункте управления iPhone либо в системных настройках звука. Доступность устройств зависит от Telegram и браузера.'; $('output-status').hidden = false; };

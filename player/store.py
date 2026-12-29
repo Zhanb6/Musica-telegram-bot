@@ -15,6 +15,7 @@ from bot import history_connection, library_groups, primary_artist
 
 
 SESSION_SECONDS = 12 * 3600
+LYRICS_RETRY_SECONDS = 7 * 86400  # A song without lyrics may get them later.
 # Kazakhstan has one fixed offset; listening days follow it.
 LOCAL_TZ = timezone(timedelta(hours=5))
 
@@ -65,6 +66,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS player_sync_state (
                     user_id INTEGER PRIMARY KEY, revision INTEGER NOT NULL,
                     preferences TEXT NOT NULL, updated REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS player_lyrics (
+                    track_id TEXT PRIMARY KEY, lines TEXT NOT NULL,
+                    synced INTEGER NOT NULL, updated REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS player_resume (
                     user_id INTEGER PRIMARY KEY, track_id TEXT NOT NULL,
                     position REAL NOT NULL, duration REAL, updated REAL NOT NULL,
@@ -163,6 +167,23 @@ class Store:
         if row is None or not row["audio_file_id"]:
             raise PlayerError(404, "not_found", "Эта песня не найдена в вашей MP3-библиотеке.")
         return row["audio_file_id"]
+
+    def lyrics(self, track_id: str):
+        """Lyrics belong to the video, so every owner of the song shares them."""
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT lines,synced,updated FROM player_lyrics WHERE track_id=?", (track_id,)).fetchone()
+        if row is None:
+            return None
+        lines = json.loads(row["lines"])
+        if not lines and self.clock() - row["updated"] > LYRICS_RETRY_SECONDS:
+            return None
+        return {"lines": lines, "synced": bool(row["synced"])}
+
+    def save_lyrics(self, track_id: str, lines: list, synced: bool):
+        with closing(self.connect()) as db, db:
+            db.execute("INSERT INTO player_lyrics VALUES (?,?,?,?) ON CONFLICT(track_id) DO UPDATE SET "
+                       "lines=excluded.lines,synced=excluded.synced,updated=excluded.updated",
+                       (track_id, json.dumps(lines, ensure_ascii=False), int(synced), self.clock()))
 
     def visibility(self, user_id: int, track_id: str, hidden: bool):
         if not isinstance(track_id, str) or type(hidden) is not bool:

@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 
 from bot import is_m4a
 from .auth import public_origin, verify_init_data
+from .lyrics import LyricsProvider
 from .media import MediaCache, TelegramMedia
 from .store import PlayerError, SESSION_SECONDS, Store
 from .recognition import MAX_AUDIO_BYTES, RecognitionError, RecognitionService
@@ -253,6 +254,23 @@ async def media(request):
     return MediaResponse(path, lease)
 
 
+async def lyrics(request):
+    state, user, track_id = request.app[STATE], request[SESSION]["user_id"], request.match_info["track_id"]
+    track = await asyncio.to_thread(state["store"].track, user, track_id)
+    result = await asyncio.to_thread(state["store"].lyrics, track_id)
+    if result is None:
+        try:
+            await state["cache"].get(track["audio_file_id"])
+            duration = await asyncio.to_thread(state["cache"].duration, track["audio_file_id"])
+        except PlayerError:  # The text is still useful without timing.
+            duration = None
+        lines, synced = await state["lyrics"].find(track["performer"], track["title"], duration)
+        result = {"lines": lines, "synced": synced}
+        if duration:
+            await asyncio.to_thread(state["store"].save_lyrics, track_id, lines, synced)
+    return web.json_response(result)
+
+
 async def start(request):
     state, data = request.app[STATE], await body(request)
     if not isinstance(data.get("track_id"), str):
@@ -363,7 +381,7 @@ async def health(request):
     return web.json_response({"status": "ok"})
 
 
-def create_app(config: Config, *, store=None, downloader=None, catalog=None, recognition=None, playlist_links=None):
+def create_app(config: Config, *, store=None, downloader=None, catalog=None, recognition=None, playlist_links=None, lyrics_provider=None):
     app = web.Application(middlewares=[protect], client_max_size=MAX_AUDIO_BYTES + 65536)
     app[STATE] = {"config": config, "store": store or Store(config.db_path), "recognition": recognition, "recognition_attempts": {}}
 
@@ -376,6 +394,7 @@ def create_app(config: Config, *, store=None, downloader=None, catalog=None, rec
                 service = CatalogService(config.db_path, config.token, store=application[STATE]["store"])
             application[STATE]["catalog"] = service
             application[STATE]["playlist_links"] = playlist_links or PlaylistLinks()
+            application[STATE]["lyrics"] = lyrics_provider or LyricsProvider(client)
             try:
                 yield
             finally:
@@ -394,6 +413,7 @@ def create_app(config: Config, *, store=None, downloader=None, catalog=None, rec
     app.router.add_get("/api/mix", mix)
     app.router.add_post("/api/recognize", recognize)
     app.router.add_get("/api/media/{track_id}", media)
+    app.router.add_get("/api/lyrics/{track_id}", lyrics)
     app.router.add_post("/api/playback/start", start)
     app.router.add_post("/api/playback/event", event)
     app.router.add_get("/api/stats", stats)

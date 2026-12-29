@@ -21,6 +21,7 @@
     <symbol id="i-chart" viewBox="0 0 24 24"><path d="M5 20V12M12 20V4M19 20V8" stroke-width="3"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="i-artists" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><path d="M3 21v-5a6 6 0 0 1 12 0v5M17 4a3 3 0 0 1 0 6m2 4a5 5 0 0 1 2 4v3"/></symbol>
+    <symbol id="i-lyrics" viewBox="0 0 24 24"><path d="M4 5h16v11H11l-4 4v-4H4zM8 9h8M8 12h5"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
     <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M3 6h3c5 0 7 12 12 12h3m-4-4 4 4-4 4M3 18h3c2 0 4-3 6-6s4-6 6-6h3m-4-4 4 4-4 4"/></symbol>
@@ -118,6 +119,7 @@
     <div id="full-player-body" class="details-body">
       <p id="full-context-limit-notice" class="context-limit-notice full-context-limit-notice" role="status" hidden></p>
       <div id="full-player-art" class="track-art full-player-art" aria-hidden="true"></div>
+      <div id="lyrics-panel" class="lyrics-panel" tabindex="0" role="region" aria-label="Текст песни" hidden></div>
       <div id="full-error" class="full-error" hidden><p id="full-error-message"></p><button id="full-retry" class="chip">Повторить</button></div>
       <p id="output-status" class="output-status" role="status" hidden></p>
 
@@ -126,7 +128,7 @@
       <div class="full-metadata"><div class="full-title-line"><div><h2 id="detail-title" tabindex="-1"></h2><p id="detail-artist"></p></div><button id="full-favorite" class="icon-button" aria-label="Добавить в избранное" aria-pressed="false"><svg class="icon"><use href="#i-heart"/></svg></button></div><span id="detail-duration" class="secondary"></span></div>
       <div class="seek-control full-seek"><input id="full-seek" type="range" min="0" max="100" step="0.1" value="0" aria-label="Позиция песни в большом плеере" disabled><div class="time-labels"><span id="full-elapsed">0:00</span><span id="full-status" role="status"></span><span id="full-duration">0:00</span></div></div>
       <div class="full-playback-controls"><button id="shuffle" class="icon-button" aria-label="Перемешивание" aria-pressed="false"><svg class="icon"><use href="#i-shuffle"/></svg></button><button id="full-previous" class="icon-button" aria-label="Предыдущая песня"><svg class="icon"><use href="#i-prev"/></svg></button><button id="full-play" class="full-play"><svg class="icon"><use href="#i-play"/></svg></button><button id="full-next" class="icon-button" aria-label="Следующая песня"><svg class="icon"><use href="#i-next"/></svg></button><button id="repeat" class="icon-button" aria-label="Повтор: выключен"><svg class="icon"><use href="#i-repeat"/></svg></button></div>
-      <div class="player-utilities"><button id="output-device" class="icon-button" aria-label="Устройство воспроизведения"><svg class="icon"><use href="#i-device"/></svg><span>Устройство</span></button><button id="show-queue" class="icon-button" aria-label="Открыть очередь"><svg class="icon"><use href="#i-list"/></svg><span>Очередь</span></button><button id="current-actions" class="icon-button" aria-label="Действия с песней"><svg class="icon"><use href="#i-more"/></svg><span>Ещё</span></button></div>
+      <div class="player-utilities"><button id="output-device" class="icon-button" aria-label="Устройство воспроизведения"><svg class="icon"><use href="#i-device"/></svg><span>Устройство</span></button><button id="show-lyrics" class="icon-button" aria-label="Текст песни" aria-pressed="false"><svg class="icon"><use href="#i-lyrics"/></svg><span>Текст</span></button><button id="show-queue" class="icon-button" aria-label="Открыть очередь"><svg class="icon"><use href="#i-list"/></svg><span>Очередь</span></button><button id="current-actions" class="icon-button" aria-label="Действия с песней"><svg class="icon"><use href="#i-more"/></svg><span>Ещё</span></button></div>
     </div>
   </dialog>
   <dialog id="action-dialog" tabindex="-1" class="track-details" aria-labelledby="action-title"><div class="details-header"><span class="sheet-drag-handle" aria-hidden="true"></span><span class="eyebrow">ТВОЯ МУЗЫКА</span><button id="close-action" class="icon-button" aria-label="Закрыть"><svg class="icon"><use href="#i-close"/></svg></button></div><div id="action-body" class="details-body"><div id="action-song" class="action-song" hidden></div><h2 id="action-title" tabindex="-1"></h2><div id="action-content"></div></div></dialog>

@@ -287,3 +287,13 @@ body.keyboard-open #bottom-nav {display:none;}
 
 .context-limit-notice {grid-column:1/-1;margin:0;padding:6px 0;color:var(--muted);font-size:12px;line-height:1.35;}
 .details-body .full-context-limit-notice {font-size:12px;line-height:1.35;position:absolute;z-index:1;bottom:8px;left:12px;right:12px;padding:8px 12px;border-radius:8px;background:#121212ec;color:var(--text);}
+
+.lyrics-panel {position:absolute;inset:0 16px;overflow-y:auto;overscroll-behavior:contain;padding:12px 8px 40%;font-size:21px;line-height:1.4;font-weight:600;color:#ffffff73;-webkit-mask-image:linear-gradient(transparent,#000 20px,#000 calc(100% - 32px),transparent);mask-image:linear-gradient(transparent,#000 20px,#000 calc(100% - 32px),transparent);}
+.lyrics-panel p {margin:0 0 14px;overflow-wrap:anywhere;transition:color 150ms ease;}
+.lyrics-panel .lyric-active {color:#fff;}
+.lyrics-panel.lyrics-plain {font-size:17px;font-weight:500;color:#ffffffd9;}
+.lyrics-panel.lyrics-plain p {margin-bottom:8px;min-height:1em;}
+.lyrics-panel .lyrics-note {font-size:14px;font-weight:400;color:#bbb;}
+#show-lyrics[aria-pressed="true"] {color:var(--accent);}
+@media(max-height:430px) and (orientation:landscape) {.lyrics-panel {inset:0;font-size:15px;}.lyrics-panel.lyrics-plain {font-size:14px;}}
+@media(prefers-reduced-motion:reduce) {.lyrics-panel p {transition:none;}}
