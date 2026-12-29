@@ -171,6 +171,10 @@ class CatalogTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PlayerError) as error:
             await self.service.add(100, OTHER)
         self.assertEqual(error.exception.status, 429)
+        for _ in range(200):  # Both workers must be downloading before the first one is released.
+            if self.provider.active == 2:
+                break
+            await asyncio.sleep(.005)
         self.provider.block.set()
         await asyncio.gather(*(job['task'] for job in self.service.jobs.values()))
         self.assertEqual((await self.service.status(99, second['id']))['status'], 'done')

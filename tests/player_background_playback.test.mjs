@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFile } from 'node:fs/promises';
 import { validatePreferences, nextPlayback } from '../player/static/preferences.mjs';
+import { youtubeCover } from '../player/static/artwork.mjs';
 const source = await readFile(new URL('../player/static/app.js', import.meta.url), 'utf8');
 const section = (a, b) => source.slice(source.indexOf(a), source.indexOf(b, source.indexOf(a)));
 function fixture({ queue = ['b', 'b'], repeat = 'off', playResults = [] } = {}) {
@@ -24,7 +25,7 @@ function fixture({ queue = ['b', 'b'], repeat = 'off', playResults = [] } = {}) 
   }
   class Reporter { constructor(id, _transport, options) { this.id = id; this.options = options; this.events = []; reporters.push(this); } sample() {} playing() { this.events.push('playing'); } transition(type) { this.events.push(type); } close() { this.events.push('closed'); } progress() { this.events.push('progress'); } }
   const nodes = new Map(); const $ = id => { if (!nodes.has(id)) nodes.set(id, { hidden: false, append() {}, setAttribute() {} }); return nodes.get(id); };
-  const context = vm.createContext({ state, $, navigator: { mediaSession: media }, MediaMetadata: class { constructor(data) { Object.assign(this, data); } }, document: { createElement: () => { const a = new Audio(); audios.push(a); return a; } }, transport: {}, scopedTransport: x => x, PlaybackReporter: Reporter, validatePreferences, nextPlayback,
+  const context = vm.createContext({ state, $, youtubeCover, navigator: { mediaSession: media }, MediaMetadata: class { constructor(data) { Object.assign(this, data); } }, document: { createElement: () => { const a = new Audio(); audios.push(a); return a; } }, transport: {}, scopedTransport: x => x, PlaybackReporter: Reporter, validatePreferences, nextPlayback,
     recordResume() {}, savePreferences() {}, refreshQueueView() {}, updateTrackDetails() {}, decorateTrackArt() {}, renderPlaybackState() {}, renderContextLimitNotice() {}, renderProgress() {}, measurePlayer() {}, setPlayerStatus: s => statuses.push(s), notice() {}, failTrack() {}, request: async (path, _body, options) => { requests.push([path, options.method]); return {}; },
   });
   vm.runInContext(section('function noteMusicSelection(', '\nfunction trackRow(') + section('function retireAudio(', '\nfunction openFullPlayer(') + section('function resumeBackgroundPlayback(', '\nfunction ranking('), context);
@@ -59,6 +60,15 @@ test('system controls use current owned playback, keep paused media paused on pl
   f.media.handlers.pause(); assert.equal(f.state.audio.paused, true); assert.equal(f.state.allowAutoAdvance, false); f.media.handlers.play(); assert.equal(f.state.audio.paused, false);
   f.media.handlers.seekto({ seekTime: 12 }); assert.equal(f.state.audio.currentTime, 12); f.media.handlers.nexttrack(); assert.equal(f.state.current.id, 'b'); f.state.audio.emit('playing'); f.context.syncSystemMedia(); assert.equal(f.media.metadata.title, 'b');
   f.state.csrf = null; f.context.syncSystemMedia(); assert.equal(f.media.metadata, null); assert.equal(f.media.playbackState, 'none'); const count = f.reporters.length; f.media.handlers.nexttrack(); assert.equal(f.reporters.length, count);
+});
+
+test('lock screen gets the cover and refreshes it for a song with the same title', () => {
+  const f = fixture(); const song = id => ({ id, title: 'Same', artist: 'Artist', supported: true });
+  f.state.csrf = 'csrf'; f.state.current = song('video000001'); f.state.audio = { paused: false, currentTime: 0 };
+  f.context.syncSystemMedia(); const first = f.media.metadata; assert.equal(first.artwork[0].src, 'https://i.ytimg.com/vi/video000001/mqdefault.jpg');
+  f.context.syncSystemMedia(); assert.equal(f.media.metadata, first);
+  f.state.current = song('video000002'); f.context.syncSystemMedia(); assert.equal(f.media.metadata.artwork[0].src, 'https://i.ytimg.com/vi/video000002/mqdefault.jpg');
+  f.state.current = song('not a video'); f.context.syncSystemMedia(); assert.equal(f.media.metadata.artwork.length, 0);
 });
 
 test('pagehide reports progress while real audio continues and pause only when media actually pauses', () => {

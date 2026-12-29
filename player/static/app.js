@@ -609,7 +609,10 @@ function syncSystemMedia() {
   try {
     if (!track) { session.metadata = null; session.playbackState = 'none'; session.setPositionState?.(); return; }
     const Metadata = globalThis.MediaMetadata;
-    if (Metadata && (session.metadata?.title !== track.title || session.metadata?.artist !== (track.performer || track.artist || ''))) session.metadata = new Metadata({ title: track.title, artist: track.performer || track.artist || '' });
+    const artist = track.performer || track.artist || '', cover = youtubeCover(track.id);
+    if (Metadata && (session.metadata?.title !== track.title || session.metadata?.artist !== artist || (session.metadata?.artwork?.[0]?.src ?? null) !== cover)) {
+      session.metadata = new Metadata({ title: track.title, artist, artwork: cover ? [{ src: cover, sizes: '320x180', type: 'image/jpeg' }] : [] });
+    }
     session.playbackState = state.hasPlayedCurrent && !state.audio.paused && !state.audio.ended ? 'playing' : 'paused';
     if (Number.isFinite(state.audio.duration) && state.audio.duration > 0) session.setPositionState?.({ duration: state.audio.duration, playbackRate: state.audio.playbackRate || 1, position: Math.max(0, Math.min(state.audio.duration, state.audio.currentTime || 0)) });
   } catch {}

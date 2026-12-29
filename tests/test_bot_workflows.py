@@ -774,6 +774,123 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.fake_bot.sent), 1)
         self.assertEqual(self.fake_bot.deleted, [88, 99])
 
+    async def test_summary_explains_why_songs_failed(self):
+        errors = [
+            bot.DownloadError("ERROR: [youtube] x: Video unavailable"), ValueError("Файл больше 50 МБ. Попробуйте"),
+            bot.DownloadError("ERROR: [youtube] y: Video unavailable. This video has been removed"), None,
+        ]
+        urls = [f"https://www.youtube.com/watch?v=video{index:06d}" for index in range(len(errors))]
+
+        def download(url, *args):
+            if error := errors[urls.index(url)]:
+                raise error
+            return self.download_song(url, *args)
+
+        query = FakeQuery()
+        with patch.object(bot, "download_media", side_effect=download):
+            await bot.deliver_media(query, self.context, urls, "mp3", 7, 88)
+        self.assertIn("Не получилось: 1, 3 (видео недоступно); 2 (файл больше 50 МБ).", query.edits[-1][0])
+        for error, reason in (
+            (bot.DownloadError("Sign in to confirm you're not a bot"), "YouTube ограничил загрузки, попробуйте позже"),
+            (bot.DownloadError("Private video. Sign in if you've been granted access"), "закрытое видео"),
+            (bot.DownloadError("Sign in to confirm your age"), "возрастное ограничение"),
+            (bot.DownloadError("The uploader has not made this video available in your country"), "недоступно в стране сервера"),
+            (bot.DownloadError("Unable to download: Read timed out"), "нет связи с YouTube"),
+            (bot.DownloadError("something new"), "не удалось скачать"),
+            (ValueError("Прямые трансляции не поддерживаются."), "трансляция или премьера"),
+            (bot.NetworkError("Timed out"), "нет связи с Telegram"), (bot.BadRequest("Wrong file"), "Telegram не принял файл"),
+            (MutagenError("tags"), "ошибка обработки файла"),
+        ):
+            self.assertEqual(bot.failure_reason(error), reason)
+
+    def test_oversized_source_is_reported_as_too_large(self):
+        class FakeYoutubeDL:
+            def __init__(self, settings):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return None
+            def extract_info(self, url, download):
+                return {"title": "Song", "filesize": 60_000_000}
+            def process_ie_result(self, info, download):
+                return info
+
+        with patch.object(bot, "YoutubeDL", FakeYoutubeDL), self.assertRaisesRegex(ValueError, "больше 50 МБ"):
+            bot.download_media("https://www.youtube.com/watch?v=video000063", "mp3", Path(self.directory.name))
+
+    async def test_interrupted_batch_is_offered_after_restart(self):
+        job_id = "0123456789ab"
+        urls = [f"https://www.youtube.com/watch?v=video{index:06d}" for index in range(3)]
+
+        def download(url, *args):
+            if url == urls[1]:
+                raise SystemExit  # The process dies on the second song.
+            return self.download_song(url, *args)
+
+        def active():
+            with closing(bot.history_connection()) as connection:
+                return connection.execute(
+                    "SELECT job_id, chat_id, status_message_id, urls_json FROM retry_batches WHERE active=1").fetchall()
+
+        with patch.object(bot.asyncio, "to_thread", new=self.run_inline), \
+                patch.object(bot, "download_media", side_effect=download):
+            with self.assertRaises(SystemExit):
+                await bot.deliver_media(FakeQuery(), self.context, urls, "mp3", 7, 88, job_id=job_id, force=True)
+        self.assertEqual([(row[0], row[2], json.loads(row[3])) for row in active()], [(job_id, 99, urls[1:])])
+
+        app = FakeApplication()
+        app.bot = self.fake_bot
+        edit = self.fake_bot.edit_message_text
+        self.fake_bot.edit_message_text = AsyncMock(side_effect=bot.NetworkError("offline"))
+        with patch.object(bot.asyncio, "sleep", new=AsyncMock()):
+            await bot.offer_interrupted_batches(app, active())
+        self.assertEqual(len(active()), 1)
+        self.fake_bot.edit_message_text = edit
+        await bot.offer_interrupted_batches(app, active())
+        self.assertEqual(active(), [])
+        self.assertIn("Осталось песен: 2", self.fake_bot.edits[-1]["text"])
+        button = self.fake_bot.edits[-1]["reply_markup"].inline_keyboard[0][0]
+        self.assertEqual(button.callback_data, f"retry:{job_id}:run")
+
+        restarted = SimpleNamespace(bot=self.fake_bot, application=app, user_data={})
+        with patch.object(bot, "download_media", side_effect=self.download_song):
+            await bot.retry_download(SimpleNamespace(callback_query=FakeQuery(button.callback_data)), restarted)
+            await asyncio.gather(*app.tasks)
+        self.assertEqual(len(self.fake_bot.sent), 3)
+        self.assertIsNone(bot.load_retry_batch(job_id))
+
+    @staticmethod
+    async def run_inline(function, *args):
+        return function(*args)
+
+    async def test_interrupted_batch_with_deleted_status_is_forgotten(self):
+        bot.save_retry_batch("0123456789ab", 42, 7, 88, "mp3", ["url"], {}, status_message_id=99, active=True)
+        app = FakeApplication()
+        app.bot = SimpleNamespace(edit_message_text=AsyncMock(side_effect=bot.BadRequest("Message to edit not found")))
+        await bot.offer_interrupted_batches(app, [("0123456789ab", 7, 99, '["url"]')])
+        self.assertIsNone(bot.load_retry_batch("0123456789ab"))
+
+    async def test_failed_repeat_can_be_retried(self):
+        url, job_id = "https://www.youtube.com/watch?v=video000001", "0123456789ab"
+        bot.record_sent_track(7, url, "Artist", "video000001", self.db, file_id="old", message_id=700)
+        with patch.object(bot, "download_media", side_effect=ValueError("unavailable")):
+            await bot.deliver_media(FakeQuery(), self.context, [url], "mp3", 7, 88, job_id=job_id, force=True)
+        with patch.object(bot, "download_media", side_effect=self.download_song):
+            await bot.retry_download(SimpleNamespace(callback_query=FakeQuery(f"retry:{job_id}:run")), self.context)
+            await asyncio.gather(*self.context.application.tasks)
+        self.assertEqual(len(self.fake_bot.sent), 1)
+
+    async def test_copied_favorites_are_not_checked_again(self):
+        bot.record_sent_track(7, "https://www.youtube.com/watch?v=video000001", "A", "Song", self.db,
+                              file_id="saved", message_id=123)
+        bot.set_favorite(7, 123, True)
+        await bot.backfill_favorite_topic(self.context.application)
+        self.assertEqual(len(self.fake_bot.copies), 1)
+        with patch.object(bot, "sync_favorite_copy", new_callable=AsyncMock) as sync:
+            await bot.backfill_favorite_topic(self.context.application)
+        sync.assert_not_awaited()
+
     async def test_failed_button_reply_does_not_lose_download(self):
         job_id, url = "0123456789ab", "https://www.youtube.com/watch?v=video000001"
         mix = {

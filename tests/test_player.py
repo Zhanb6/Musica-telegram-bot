@@ -268,6 +268,18 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(PlayerError):
             self.store.update_playlist(42, playlist["id"], {"track_ids": ["foreign0001"]})
 
+    async def test_audio_lookup_is_owned_and_does_not_build_the_library(self):
+        with patch.object(self.store, "tracks", side_effect=AssertionError("whole library")):
+            self.assertEqual(self.store.audio_file_id(42, "video000071"), self.audio_id("video000071"))
+            for owner, track in ((43, "video000071"), (42, "missing0001")):
+                with self.assertRaises(PlayerError) as error:
+                    self.store.audio_file_id(owner, track)
+                self.assertEqual(error.exception.status, 404)
+
+    def audio_id(self, track_id):
+        with closing(self.store.connect()) as db:
+            return db.execute("SELECT audio_file_id FROM sent_tracks WHERE chat_id=42 AND video_id=?", (track_id,)).fetchone()[0]
+
     async def test_playlist_edits_keep_concurrent_changes(self):
         playlist = self.store.create_playlist(42, "Old")["id"]
         read = self.store.playlists
@@ -584,7 +596,7 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             await release.wait()
             return await original_sync(*args, **kwargs)
         with patch.object(bot, "history_connection", side_effect=lambda db_path=None: original_connection(self.store.path)):
-            await original_sync(app, 42, 701, True)
+            await self.set_api_favorite(True)
             with patch.object(bot, "sync_favorite_copy", side_effect=stale_sync):
                 task = asyncio.create_task(bot.backfill_favorite_topic(app))
                 await asyncio.wait_for(ready.wait(), 1)
@@ -593,6 +605,12 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     release.set()
                     await asyncio.wait_for(task, 2)
+            self.assertEqual((created, deleted), ([], []))
+            # A finished copy is not in the snapshot, but unfavoriting still removes it.
+            await self.set_api_favorite(True)
+            await bot.backfill_favorite_topic(app)
+            await self.set_api_favorite(False)
+            await bot.backfill_favorite_topic(app)
         self.assertEqual(self.store.favorites(42), [])
         self.assertEqual(created, [801])
         self.assertEqual(deleted, [801])

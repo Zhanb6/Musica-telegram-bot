@@ -247,8 +247,8 @@ async def recognize(request):
 
 async def media(request):
     state = request.app[STATE]
-    track = await asyncio.to_thread(state["store"].track, request[SESSION]["user_id"], request.match_info["track_id"])
-    lease = state["cache"].lease(track["audio_file_id"])
+    file_id = await asyncio.to_thread(state["store"].audio_file_id, request[SESSION]["user_id"], request.match_info["track_id"])
+    lease = state["cache"].lease(file_id)
     path = await lease.__aenter__()
     return MediaResponse(path, lease)
 

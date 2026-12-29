@@ -156,6 +156,14 @@ class Store:
             raise PlayerError(404, "not_found", "Эта песня не найдена в вашей MP3-библиотеке.")
         return result
 
+    def audio_file_id(self, user_id: int, track_id: str) -> str:
+        """Streaming asks for the same song many times, so do not build the whole library."""
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT audio_file_id FROM sent_tracks WHERE chat_id=? AND video_id=?", (user_id, track_id)).fetchone()
+        if row is None or not row["audio_file_id"]:
+            raise PlayerError(404, "not_found", "Эта песня не найдена в вашей MP3-библиотеке.")
+        return row["audio_file_id"]
+
     def visibility(self, user_id: int, track_id: str, hidden: bool):
         if not isinstance(track_id, str) or type(hidden) is not bool:
             raise PlayerError(400, "invalid_visibility", "Выберите песню и состояние скрытия.")

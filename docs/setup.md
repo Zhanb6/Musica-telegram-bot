@@ -69,6 +69,12 @@ python bot.py
 python -m unittest discover -s tests
 ```
 
+В Docker стоит Python 3.11. Если локальная версия другая, запустите тесты и на ней (нужен [uv](https://docs.astral.sh/uv/)). Рабочее окружение `.venv` при этом не меняется:
+
+```bash
+uv run --no-project --python 3.11 --with-requirements requirements.txt python -m unittest discover -s tests
+```
+
 Стандартная команда `python -m unittest` также находит весь набор тестов. Отдельный сценарий можно запустить по имени, например:
 
 ```bash

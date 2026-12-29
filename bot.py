@@ -561,7 +561,10 @@ ADDED_COLUMNS = {
         ("artist", "TEXT"), ("title", "TEXT"), ("audio_file_id", "TEXT"), ("video_file_id", "TEXT"),
         ("message_id", "INTEGER"), ("message_thread_id", "INTEGER"), ("favorite", "INTEGER NOT NULL DEFAULT 0"),
     ),
-    "retry_batches": (("quality", "TEXT"),),
+    "retry_batches": (
+        ("quality", "TEXT"), ("status_message_id", "INTEGER"), ("active", "INTEGER NOT NULL DEFAULT 0"),
+        ("force", "INTEGER NOT NULL DEFAULT 0"),
+    ),
 }
 
 
@@ -642,23 +645,27 @@ def history_connection(db_path: Path = HISTORY_DB) -> sqlite3.Connection:
 def save_retry_batch(
     job_id: str, user_id: int, chat_id: int, source_message_id: int,
     media_type: str, urls: list[str], known_keys: dict[str, str], db_path: Path = HISTORY_DB,
-    *, quality: str | None = None,
+    *, quality: str | None = None, status_message_id: int | None = None, active: bool = False, force: bool = False,
 ) -> None:
+    """Store the songs still to send. An active batch left by a stopped process is offered again at startup."""
     with closing(history_connection(db_path)) as connection:
         with connection:
             connection.execute(
-                "INSERT INTO retry_batches (job_id, user_id, chat_id, source_message_id, media_type, urls_json, known_keys_json, quality) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(job_id) DO UPDATE SET "
-                "urls_json = excluded.urls_json, known_keys_json = excluded.known_keys_json, quality = excluded.quality",
+                "INSERT INTO retry_batches (job_id, user_id, chat_id, source_message_id, media_type, urls_json, "
+                "known_keys_json, quality, status_message_id, active, force) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(job_id) DO UPDATE SET "
+                "urls_json = excluded.urls_json, known_keys_json = excluded.known_keys_json, quality = excluded.quality, "
+                "status_message_id = excluded.status_message_id, active = excluded.active, force = excluded.force",
                 (job_id, user_id, chat_id, source_message_id, media_type,
-                 json.dumps(urls), json.dumps(known_keys), quality or DEFAULT_QUALITY[media_type]),
+                 json.dumps(urls), json.dumps(known_keys), quality or DEFAULT_QUALITY[media_type],
+                 status_message_id, int(active), int(force)),
             )
 
 
 def load_retry_batch(job_id: str, db_path: Path = HISTORY_DB) -> dict | None:
     with closing(history_connection(db_path)) as connection:
         row = connection.execute(
-            "SELECT user_id, chat_id, source_message_id, media_type, urls_json, known_keys_json, quality "
+            "SELECT user_id, chat_id, source_message_id, media_type, urls_json, known_keys_json, quality, force "
             "FROM retry_batches WHERE job_id = ?", (job_id,),
         ).fetchone()
     if row is None:
@@ -666,7 +673,7 @@ def load_retry_batch(job_id: str, db_path: Path = HISTORY_DB) -> dict | None:
     return {
         "user_id": row[0], "chat_id": row[1], "source_message_id": row[2],
         "media_type": row[3], "urls": json.loads(row[4]), "known_keys": json.loads(row[5]),
-        "quality": row[6] or DEFAULT_QUALITY[row[3]],
+        "quality": row[6] or DEFAULT_QUALITY[row[3]], "force": bool(row[7]),
     }
 
 
@@ -1044,7 +1051,9 @@ async def backfill_favorite_topic(app: Application) -> None:
     with closing(history_connection()) as connection:
         rows = set(connection.execute(
             "SELECT chat_id, message_id FROM sent_tracks "
-            "WHERE favorite=1 AND audio_file_id IS NOT NULL AND message_id IS NOT NULL"
+            "WHERE favorite=1 AND audio_file_id IS NOT NULL AND message_id IS NOT NULL "
+            "AND NOT EXISTS (SELECT 1 FROM favorite_copies WHERE favorite_copies.chat_id=sent_tracks.chat_id "
+            "AND source_message_id=message_id AND favorite_message_id>0 AND pending_delete=0 AND delete_started=0)"
         ).fetchall())
         rows.update(connection.execute(
             "SELECT chat_id, source_message_id FROM favorite_copies "
@@ -1501,6 +1510,34 @@ def display_filename(artist: str | None, title: str, media_type: str) -> str:
     return f"{label or 'YouTube'}.{media_type}"
 
 
+def failure_reason(exc: Exception) -> str:
+    """Explain a failed song in a few words; the full error stays in the log."""
+    text = str(exc).casefold()
+    if isinstance(exc, TelegramError):
+        if "too large" in text:
+            return "файл больше 50 МБ"
+        if isinstance(exc, NetworkError) and not isinstance(exc, BadRequest):
+            return "нет связи с Telegram"
+        return "Telegram не принял файл"
+    if not isinstance(exc, (DownloadError, ValueError)):
+        return "ошибка обработки файла"
+    for markers, reason in (
+        (("больше 50 мб",), "файл больше 50 МБ"),
+        (("трансляци", "live event", "premieres in"), "трансляция или премьера"),
+        (("not a bot", "too many requests", "error 429"), "YouTube ограничил загрузки, попробуйте позже"),
+        (("private video",), "закрытое видео"),
+        (("confirm your age", "age-restricted", "inappropriate for some users"), "возрастное ограничение"),
+        (("members-only", "join this channel"), "только для подписчиков канала"),
+        (("your country", "your location"), "недоступно в стране сервера"),
+        (("timed out", "timeout", "failed to resolve", "connection", "network is unreachable"), "нет связи с YouTube"),
+        (("requested format",), "нет подходящего формата"),
+        (("video unavailable", "not available", "removed", "terminated"), "видео недоступно"),
+    ):
+        if any(marker in text for marker in markers):
+            return reason
+    return "не удалось скачать"
+
+
 def download_media(
     url: str, media_type: str, directory: Path, quality: str | None = None, check=None,
 ) -> tuple[Path, str | None, str, Path | None]:
@@ -1548,6 +1585,10 @@ def download_media(
     if quality == "fast":
         files += directory.glob("*.m4a")
     if not files:
+        # yt-dlp skips an oversized source without an error.
+        sources = info.get("requested_formats") or [info]
+        if any((source.get("filesize") or source.get("filesize_approx") or 0) > MAX_FILE_BYTES for source in sources):
+            raise ValueError("Файл больше 50 МБ. Попробуйте более короткое видео.")
         raise ValueError("Не удалось создать файл нужного формата. Проверьте ffmpeg и обновите yt-dlp.")
     file_path = files[0]
     artist, title = music_metadata(info)
@@ -3269,9 +3310,9 @@ def cancel_markup(job_id: str) -> InlineKeyboardMarkup:
     ]])
 
 
-def retry_markup(job_id: str) -> InlineKeyboardMarkup:
+def retry_markup(job_id: str, label: str = "🔁 Повторить неудачные") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("🔁 Повторить неудачные", callback_data=f"retry:{job_id}:run"),
+        InlineKeyboardButton(label, callback_data=f"retry:{job_id}:run"),
         InlineKeyboardButton("🗑 Убрать", callback_data=f"retry:{job_id}:close"),
     ]])
 
@@ -3289,6 +3330,43 @@ async def delete_batch_messages(context, chat_id: int, source_message_id: int, s
             await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
         except TelegramError as exc:
             LOG.warning("Could not delete batch message %s in chat %s: %s", message_id, chat_id, exc)
+
+
+async def offer_interrupted_batches(app: Application, rows: list[tuple]) -> None:
+    """Replace the frozen status of downloads that the previous process did not finish."""
+    for job_id, chat_id, status_message_id, urls_json in rows:
+        text = f"Бот перезапустился, загрузка прервалась. Осталось песен: {len(json.loads(urls_json))}."
+        gone = False
+        for attempt in range(3):
+            try:
+                await app.bot.edit_message_text(
+                    chat_id=chat_id, message_id=status_message_id, text=text,
+                    reply_markup=retry_markup(job_id, "▶️ Продолжить"),
+                )
+            except RetryAfter as exc:
+                wait = exc.retry_after
+                await asyncio.sleep(wait.total_seconds() if hasattr(wait, "total_seconds") else float(wait))
+            except TelegramError as exc:
+                if isinstance(exc, NetworkError) and not isinstance(exc, BadRequest):
+                    await asyncio.sleep(2 ** attempt)
+                    continue
+                LOG.warning("Could not offer interrupted batch %s: %s", job_id, exc)
+                gone = "not found" in str(exc).casefold()
+                break
+            else:
+                break
+        else:
+            continue  # Still marked active, so the next start tries again.
+        if job_id in app.bot_data.get("active_batches", {}):
+            continue  # Already resumed by the button.
+        try:
+            if gone:
+                delete_retry_batch(job_id)
+            else:
+                with closing(history_connection()) as connection, connection:
+                    connection.execute("UPDATE retry_batches SET active=0 WHERE job_id=?", (job_id,))
+        except (sqlite3.Error, OSError) as exc:
+            LOG.warning("Could not update interrupted batch %s: %s", job_id, exc)
 
 
 async def cancel_download(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3326,7 +3404,7 @@ async def retry_download(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     queue_delivery(
         update, query, context, job["urls"], job["media_type"], job["chat_id"],
-        job["source_message_id"], job["known_keys"], job_id=job_id, quality=job["quality"],
+        job["source_message_id"], job["known_keys"], job_id=job_id, quality=job["quality"], force=job["force"],
     )
     await acknowledge(query)
 
@@ -3422,8 +3500,24 @@ async def deliver_media(
     active[job_id] = state
     success = 0
     failed_urls = []
-    failed_numbers = []
+    failed_numbers = {}
     skipped_urls = []
+
+    def store_batch(remaining, *, running=True) -> bool:
+        """A busy database must not interrupt the batch."""
+        try:
+            if remaining:
+                save_retry_batch(
+                    job_id, query.from_user.id, source_chat_id, source_message_id, media_type, remaining,
+                    {url: known_keys[url] for url in remaining if url in known_keys},
+                    quality=quality, status_message_id=query.message.message_id, active=running, force=force,
+                )
+            else:
+                delete_retry_batch(job_id)
+            return True
+        except (sqlite3.Error, OSError) as exc:
+            LOG.warning("Could not store batch %s: %s", job_id, exc)
+            return False
 
     async def update_status(text, markup) -> bool:
         """A failed status edit must not interrupt the batch."""
@@ -3434,6 +3528,7 @@ async def deliver_media(
             LOG.warning("Could not update download status: %s", exc)
             return False
 
+    store_batch(urls)
     try:
         me = await context.bot.get_me()
         use_topics = bool(getattr(me, "has_topics_enabled", False) and query.message.chat.type == "private")
@@ -3444,6 +3539,8 @@ async def deliver_media(
         for index, url in enumerate(urls, start=1):
             if state["cancelled"]:
                 break
+            if index > 1:
+                store_batch(failed_urls + urls[index - 1:])
             await update_status(
                 ("Быстро скачиваю песню" if quality == "fast" else
                  f"Скачиваю {media_type.upper()} {quality}{'p' if media_type == 'mp4' else ' кбит/с'}")
@@ -3555,29 +3652,23 @@ async def deliver_media(
             except Exception as exc:  # One broken song must not stop the rest of the batch.
                 LOG.warning("Could not process video %s: %s", url, exc)
                 failed_urls.append(url)
-                failed_numbers.append(index)
+                failed_numbers.setdefault(failure_reason(exc), []).append(index)
 
         if state["cancelled"]:
-            delete_retry_batch(job_id)
+            store_batch([])
             await delete_batch_messages(
                 context, source_chat_id, source_message_id, query.message.message_id,
             )
             return
         if failed_urls:
-            markup = retry_markup(job_id)
-            try:
-                save_retry_batch(
-                    job_id, query.from_user.id, source_chat_id, source_message_id,
-                    media_type, failed_urls,
-                    {url: known_keys[url] for url in failed_urls if url in known_keys},
-                    quality=quality,
-                )
-            except (sqlite3.Error, OSError) as exc:  # The summary still names the failed songs.
-                LOG.warning("Could not save retry batch: %s", exc)
-                markup = None
+            # Without a saved batch the summary still names the failed songs.
+            markup = retry_markup(job_id) if store_batch(failed_urls, running=False) else None
+            failures = "; ".join(
+                f"{', '.join(map(str, numbers))} ({reason})" for reason, numbers in failed_numbers.items()
+            )
             summary = (
                 f"Отправлено: {success}, уже были в чате: {len(skipped_urls)}. Не получилось: "
-                f"{', '.join(map(str, failed_numbers))}. Повторите только эти ссылки."
+                f"{failures}. Повторите только эти ссылки."
             )
             if not await update_status(summary, markup):
                 # The status message may be gone, so offer the retry in a new one.
@@ -3586,10 +3677,7 @@ async def deliver_media(
                     message_thread_id=getattr(query.message, "message_thread_id", None),
                 )
             return
-        try:
-            delete_retry_batch(job_id)
-        except (sqlite3.Error, OSError) as exc:
-            LOG.warning("Could not delete retry batch: %s", exc)
+        store_batch([])
         if skipped_urls:
             repeats = context.application.bot_data.setdefault("repeat_batches", {})
             if len(repeats) >= 50:
@@ -4590,6 +4678,11 @@ async def configure_commands(app: Application) -> None:
         LOG.warning("Could not update bot commands: %s", exc)
     resume_transient_cleanup(app.bot)
     asyncio.create_task(resume_pending_shared_syncs(app))
+    with closing(history_connection()) as connection:  # Read before new downloads can start.
+        interrupted = connection.execute(
+            "SELECT job_id, chat_id, status_message_id, urls_json FROM retry_batches WHERE active=1"
+        ).fetchall()
+    app.bot_data["interrupted_batches_task"] = asyncio.create_task(offer_interrupted_batches(app, interrupted))
     await start_reaction_listener(app)
     app.bot_data["favorite_reconcile_task"] = asyncio.create_task(reconcile_favorite_topic(app))
 
