@@ -88,3 +88,24 @@ test('a missing playlist selection is cleared and cannot leave a phantom Back bu
   vm.runInContext(playlists, context); context.renderPlaylists();
   assert.equal(state.selectedPlaylist, null); assert.equal($('playlist-content').hidden, true); assert.equal($('page-back').hidden, true); assert.equal(context.canGoBack(), false);
 });
+
+test('Statistics opens from History and Back returns through History to the library', () => {
+  const state = { tab: 'library', libraryChild: null, selectedArtist: null, selectedPlaylist: null, onlyHidden: false, history: { items: [], loaded: true }, mix: { ids: [] } };
+  const { context, $ } = appContext(state);
+  let loads = 0; context.loadStats = () => loads++; context.renderHistory = () => {};
+  vm.runInContext(source.slice(source.indexOf('function openLibraryChild('), source.indexOf('\nfunction historyDate(')), context);
+  const visible = () => ['library', 'history', 'stats'].filter(name => !$(`${name}-view`).hidden);
+  context.openLibraryChild('history'); context.openLibraryChild('stats');
+  assert.deepEqual(visible(), ['stats']); assert.equal(loads, 1); assert.equal(context.canGoBack(), true);
+  context.goBack(); assert.deepEqual(visible(), ['history']);
+  context.goBack(); assert.deepEqual(visible(), ['library']); assert.equal(context.canGoBack(), false);
+});
+
+test('tape reels exchange area with playback time and stay within bounds', () => {
+  const nodes = Object.fromEntries(['full-seek', 'reel-left', 'reel-right'].map(id => [id, { setAttribute(_name, value) { this.r = Number(value); } }]));
+  const context = vm.createContext({ $: id => nodes[id] });
+  vm.runInContext(source.slice(source.indexOf('function renderReels('), source.indexOf('\nfunction renderFullProgress(')), context);
+  const at = (value, max) => { Object.assign(nodes['full-seek'], { value, max }); context.renderReels(); return [nodes['reel-left'].r, nodes['reel-right'].r]; };
+  assert.deepEqual(at('0', '200'), [15, 8]); assert.deepEqual(at('200', '200'), [8, 15]); assert.deepEqual(at('0', '0'), [15, 8]);
+  const [left, right] = at('100', '200'); assert.equal(left, right);
+});

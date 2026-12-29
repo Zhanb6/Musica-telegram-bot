@@ -23,6 +23,12 @@ export class PreferenceSync {
     this.cancel(this.timer);
     this.timer = this.schedule(() => { this.timer = null; this.flush(); }, 800);
   }
+  offline(error) {
+    this.onStatus('offline', error);
+    if (error?.status === 401) return;
+    this.cancel(this.timer);
+    this.timer = this.schedule(() => { this.timer = null; this.refresh({ force: true }); }, 30000);
+  }
   latestRevision() { return Math.max(this.revision ?? -1, this.remote?.revision ?? -1, this.conflict?.revision ?? -1); }
   adopt(remote) {
     if (remote.revision < this.latestRevision()) return false;
@@ -58,7 +64,7 @@ export class PreferenceSync {
         } else if (this.dirty && fingerprint(this.pending) !== fingerprint(remote.preferences)) this.setConflict(remote);
         else this.adopt(remote);
         return true;
-      } catch (error) { if (!this.disposed) this.onStatus('offline', error); return false; }
+      } catch (error) { if (!this.disposed) this.offline(error); return false; }
     })();
     this.loading = operation;
     try { return await operation; } finally { if (this.loading === operation) this.loading = null; }
@@ -91,7 +97,7 @@ export class PreferenceSync {
           if (error.state.revision < this.latestRevision()) return false;
           if (fingerprint(this.pending) === fingerprint(error.state.preferences)) this.adopt(error.state);
           else this.setConflict(error.state);
-        } else this.onStatus(error.status === 400 ? 'invalid' : 'offline', error);
+        } else if (error.status === 400) this.onStatus('invalid', error); else this.offline(error);
         return false;
       }
     })();

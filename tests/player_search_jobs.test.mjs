@@ -93,7 +93,7 @@ test('actual playTrack handles denied async play as ready instead of reporting p
   const state = { csrf: 'fake', generation: 0, trackErrors: new Map(), preferences: {}, previewFollowsCurrent: false, addJobs: new Map() };
   const audio = { paused: true, setAttribute() {}, addEventListener() {}, play: () => Promise.reject(Object.assign(new Error('gesture required'), { name: 'NotAllowedError' })) };
   const context = vm.createContext({ state, transport: {}, document: { createElement: () => audio }, $: () => ({ append() {}, setAttribute() {} }),
-    PlaybackReporter: class {}, scopedTransport: transport => transport, retireAudio() {}, savePreferences() {}, refreshQueueView() {}, updateTrackDetails() {}, decorateTrackArt() {}, renderPlaybackState() {}, renderContextLimitNotice() {}, renderProgress() {}, measurePlayer() {},
+    PlaybackReporter: class {}, scopedTransport: transport => transport, retireAudio() {}, savePreferences() {}, refreshQueueView() {}, updateTrackDetails() {}, decorateTrackArt() {}, renderPlaybackState() {}, renderProgress() {}, measurePlayer() {},
     setPlayerStatus: value => statuses.push(value), notice() {}, failTrack() {},
   });
   vm.runInContext(playConsumer, context);

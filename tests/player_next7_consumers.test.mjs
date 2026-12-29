@@ -9,7 +9,7 @@ const section = (start, end) => source.slice(source.indexOf(start), source.index
 test('Clear all upcoming turns off repeat-one without touching current audio; guarded Undo restores it', () => {
   const audio = { paused: false, currentTime: 42 };
   const state = { userId: 'one', sessionGeneration: 2, queueRevision: 8, audio, current: { id: 'a' }, tracks: [{ id: 'a' }, { id: 'b' }], preferences: { queue: ['b', 'b'], context: ['a', 'b'], contextTrack: 'a', repeat: 'one', shuffle: true, sort: 'recent' } };
-  const context = vm.createContext({ state, validatePreferences, savePreferences() {}, renderPreferences() {}, renderContextLimitNotice() {}, refreshQueueView() { state.queueRevision++; } });
+  const context = vm.createContext({ state, validatePreferences, savePreferences() {}, renderPreferences() {}, refreshQueueView() { state.queueRevision++; } });
   vm.runInContext(section('function clearUpcoming(', '\nfunction preferenceKey('), context);
   context.clearUpcoming(); const undo = state.queueUndo;
   assert.equal(state.preferences.repeat, 'off'); assert.equal(nextPlayback(state.preferences, 'a').id, null);
@@ -79,17 +79,17 @@ test('History consumes the opaque page cursor, deduplicates entries and fences a
 test('queue capacity rejects request501 without dropping existing requests; legacy oversize can shrink and context retains selected anchor', () => {
   const tracks = Array.from({ length: 601 }, (_, i) => ({ id: `song-${i}` })); const notices = []; let saves = 0;
   const state = { tracks, preferences: { queue: Array(500).fill('song-0'), context: [], contextTrack: null, repeat: 'off' } };
-  const context = vm.createContext({ state, PREFERENCE_LIMIT: 500, validatePreferences, shuffledQueue: x => x, notice: text => notices.push(text), renderContextLimitNotice() {}, savePreferences: () => saves++, refreshQueueView() {} });
+  const context = vm.createContext({ state, PREFERENCE_LIMIT: 500, validatePreferences, shuffledQueue: x => x, notice: text => notices.push(text), savePreferences: () => saves++, refreshQueueView() {} });
   vm.runInContext(section('function setContext(', '\nfunction renderPreferences('), context);
   const original = state.preferences.queue; context.setManualQueue([...original, 'song-1']); assert.equal(state.preferences.queue, original); assert.equal(saves, 0); assert.match(notices.at(-1), /500/);
   state.preferences.queue = Array(502).fill('song-0'); context.setManualQueue(Array(501).fill('song-0')); assert.equal(state.preferences.queue.length, 501); context.setManualQueue(Array(500).fill('song-0')); assert.equal(state.preferences.queue.length, 500);
-  context.setContext(tracks.map(t => t.id), false, 'song-600'); assert.equal(state.preferences.context.length, 500); assert.equal(state.preferences.contextTrack, 'song-600'); assert.ok(state.preferences.context.includes('song-600')); assert.match(notices.at(-1), /включая выбранную/);
+  context.setContext(tracks.map(t => t.id), false, 'song-600'); assert.equal(state.preferences.context.length, 500); assert.equal(state.preferences.contextTrack, 'song-600'); assert.ok(state.preferences.context.includes('song-600')); assert.equal(notices.length, 1);
 });
 
 test('turning shuffle off restores the original order, also after reopening', () => {
   const ids = ['a', 'b', 'c', 'd']; const stored = new Map();
   const state = { userId: '7', tracks: ids.map(id => ({ id })), preferences: { queue: [], context: [], contextTrack: null, shuffle: false, repeat: 'off', sort: 'recent' } };
-  const context = vm.createContext({ state, PREFERENCE_LIMIT: 500, validatePreferences, shuffledQueue: (queue, current) => [current, ...queue.filter(id => id !== current).reverse()], notice() {}, renderContextLimitNotice() {}, savePreferences() {}, refreshQueueView() {}, renderPreferences() {},
+  const context = vm.createContext({ state, PREFERENCE_LIMIT: 500, validatePreferences, shuffledQueue: (queue, current) => [current, ...queue.filter(id => id !== current).reverse()], notice() {}, savePreferences() {}, refreshQueueView() {}, renderPreferences() {},
     localStorage: { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) } });
   vm.runInContext(section('function setContext(', '\nfunction renderPreferences(') + section('function toggleShuffle(', "\n$('shuffle')"), context);
   const order = () => Array.from(state.preferences.context);
@@ -105,7 +105,7 @@ test('turning shuffle off restores the original order, also after reopening', ()
 test('shuffle off with more than500 songs restores the collection but never adds songs from another one', () => {
   const ids = Array.from({ length: 1000 }, (_, i) => `s${i}`);
   const state = { userId: '7', tracks: ids.map(id => ({ id })), preferences: { queue: [], context: [], contextTrack: null, shuffle: true, repeat: 'off', sort: 'recent' } };
-  const context = vm.createContext({ state, PREFERENCE_LIMIT: 500, validatePreferences, shuffledQueue: (queue, current) => [current, ...queue.filter(id => id !== current).reverse()], notice() {}, renderContextLimitNotice() {}, savePreferences() {}, refreshQueueView() {}, renderPreferences() {}, localStorage: { getItem() { throw new Error('off'); }, setItem() { throw new Error('off'); } } });
+  const context = vm.createContext({ state, PREFERENCE_LIMIT: 500, validatePreferences, shuffledQueue: (queue, current) => [current, ...queue.filter(id => id !== current).reverse()], notice() {}, savePreferences() {}, refreshQueueView() {}, renderPreferences() {}, localStorage: { getItem() { throw new Error('off'); }, setItem() { throw new Error('off'); } } });
   vm.runInContext(section('function setContext(', '\nfunction renderPreferences(') + section('function toggleShuffle(', "\n$('shuffle')"), context);
   const order = () => Array.from(state.preferences.context);
   context.setContext(ids, true, 's1'); assert.equal(order().includes('s2'), false);
@@ -151,15 +151,14 @@ test('backgrounding closes cancelled recognition; old handlers are inert and reo
   context.openRecognition(); $('recognition-record').events.click(); assert.equal(starts, 2); const file = $('recognition-file'); file.files = [{}]; file.events.change(); assert.equal(uploads, 1); assert.ok(cancellations >= 2);
 });
 
-test('actual collection and late-row playback keep the500 disclosure in player UI after playTrack hides old notices', () => {
+test('actual collection and late-row playback keep 500 songs around the chosen one without a message', () => {
   const tracks = Array.from({ length: 601 }, (_, i) => ({ id: `song-${i}`, title: `Song${i}`, artist: 'Artist' }));
   const nodes = new Map(); const $ = id => { if (!nodes.has(id)) nodes.set(id, { hidden: true, append() {}, setAttribute() {} }); return nodes.get(id); };
   const state = { tracks, collectionTracks: tracks, csrf: 'token', generation: 0, sessionGeneration: 1, userId: '777', musicIntent: 1, trackErrors: new Map(), addJobs: new Map(), preferences: { queue: [], context: [], contextTrack: null, shuffle: false } };
   const context = vm.createContext({ state, $, PREFERENCE_LIMIT: 500, validatePreferences, shuffledQueue: x => x, notice: message => { $('notice').hidden = false; $('notice').textContent = message; }, collectionIsCurrent: () => false, noteMusicSelection() {}, togglePlay() {}, savePreferences() {}, refreshQueueView() {}, retireAudio() {}, scopedTransport: t => t, transport: {}, PlaybackReporter: class {}, document: { createElement: () => ({ setAttribute() {}, addEventListener() {}, play: () => Promise.resolve() }) }, updateTrackDetails() {}, decorateTrackArt() {}, setPlayerStatus() {}, renderPlaybackState() {}, renderProgress() {}, measurePlayer() {} });
-  vm.runInContext(section('function playCollection(', '\nfunction renderPlaybackState(') + section('function setContext(', '\nfunction renderPreferences(') + section('function playTrack(', '\nfunction togglePlay(') + section('function renderContextLimitNotice(', '\nfunction recordResume('), context);
-  context.playCollection(); assert.equal(state.preferences.context.length, 500); assert.equal($('context-limit-notice').hidden, false); assert.match($('context-limit-notice').textContent, /500/);
-  context.setContext(tracks.map(t => t.id), false, 'song-600'); context.playTrack(tracks[600]); assert.equal(state.current.id, 'song-600'); assert.equal(state.preferences.contextTrack, 'song-600'); assert.equal($('full-context-limit-notice').hidden, false); assert.equal($('notice').hidden, false);
-  context.setContext(['song-600'], false, 'song-600'); assert.equal($('context-limit-notice').hidden, true);
+  vm.runInContext(section('function playCollection(', '\nfunction renderPlaybackState(') + section('function setContext(', '\nfunction renderPreferences(') + section('function playTrack(', '\nfunction togglePlay('), context);
+  context.playCollection(); assert.equal(state.preferences.context.length, 500); assert.equal($('notice').hidden, true);
+  context.setContext(tracks.map(t => t.id), false, 'song-600'); context.playTrack(tracks[600]); assert.equal(state.current.id, 'song-600'); assert.equal(state.preferences.contextTrack, 'song-600'); assert.equal($('notice').hidden, true);
 });
 
 test('library availability recovery updates actual pending sync and owner-local preferences; bootstrap does not overwrite legacy', async () => {
@@ -170,7 +169,7 @@ test('library availability recovery updates actual pending sync and owner-local 
   await sync.connect(prefs); sync.edit(prefs); await sync.flush();
   const state = { userId: '777', sessionGeneration: 1, csrf: 'token', preferences: prefs, tracks: [{ id: 'a' }, { id: 'b' }], sync };
   const node = { value: '', replaceChildren() {} };
-  const context = vm.createContext({ state, $: () => node, localStorage: storage, request: async () => ({ user: { id: '777' }, tracks: [{ id: 'a', artist: 'Artist' }, { id: 'b', artist: 'Artist', supported: false }] }), libraryTracks: x => x, ownedArtistTopics: () => new Map(), Option: class {}, plural: () => '', validatePreferences, refreshQueueView() {}, renderLibrary() {}, renderPlaylists() {}, renderContextLimitNotice() {}, PREFERENCE_LIMIT: 500, notice() {} });
+  const context = vm.createContext({ state, $: () => node, localStorage: storage, request: async () => ({ user: { id: '777' }, tracks: [{ id: 'a', artist: 'Artist' }, { id: 'b', artist: 'Artist', supported: false }] }), libraryTracks: x => x, ownedArtistTopics: () => new Map(), Option: class {}, plural: () => '', validatePreferences, refreshQueueView() {}, renderLibrary() {}, renderPlaylists() {}, PREFERENCE_LIMIT: 500, notice() {} });
   vm.runInContext(section('async function refreshLibrary(', '\nfunction actionButton(') + section('function preferenceKey(', '\nfunction setContext('), context);
   await context.refreshLibrary(); assert.deepEqual(Array.from(sync.pending.context), ['a']); assert.deepEqual(JSON.parse(stored.get('musica.player.v2.777')).context, ['a']); await sync.flush(); assert.equal(sync.dirty, false);
   // initialize disposes the old coordinator BEFORE its first refresh, then restores owner-local data.

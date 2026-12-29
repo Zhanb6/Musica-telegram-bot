@@ -102,3 +102,15 @@ for (const order of ['new409-oldGET', 'newGET-old409']) test(`revision monotonic
   assert.equal(sync.conflict.revision, 3); assert.deepEqual(sync.conflict.preferences.queue, ['c']); assert.deepEqual(sync.pending.queue, ['b']);
   sync.useRemote(); assert.equal(sync.revision, 3); assert.deepEqual(sync.pending.queue, ['c']);
 });
+
+test('a lost connection is retried by itself, an expired session is not', async () => {
+  const timers = [], statuses = []; let failure = Object.assign(new Error('offline'), { status: 502 });
+  const preferences = { queue: [], context: [] };
+  const sync = new PreferenceSync({
+    read: async () => { if (failure) throw failure; return { revision: 1, preferences }; }, write: async () => ({}),
+    onStatus: status => statuses.push(status), schedule: (callback, delay) => { timers.push({ callback, delay }); return timers.length; }, cancel() {},
+  });
+  await sync.connect(preferences); assert.deepEqual(statuses, ['offline']); assert.equal(timers[0].delay, 30000);
+  failure = null; timers[0].callback(); await sync.loading; assert.equal(statuses.at(-1), 'saved'); assert.equal(timers.length, 1);
+  failure = Object.assign(new Error('expired'), { status: 401 }); await sync.refresh({ force: true }); assert.equal(timers.length, 1);
+});

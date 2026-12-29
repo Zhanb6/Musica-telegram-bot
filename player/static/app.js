@@ -7,7 +7,7 @@ import { pageScrollPosition, scrollPageTo } from './modal_scroll.mjs';
 import { bindBackGesture } from './navigation.mjs';
 import { bindSheetGestures, openSheet, closeSheet } from './sheet_gestures.mjs';
 import { activeLyric } from './lyrics.mjs';
-import { youtubeCover, collectionCovers } from './artwork.mjs';
+import { youtubeCover, squareCover, collectionCovers } from './artwork.mjs';
 import { PlaybackReporter, SerialTransport, scopedTransport } from './telemetry.mjs';
 import { previewPlayback } from './preview.mjs';
 import { keyboardViewport, keyboardEditorFrame } from './viewport.mjs';
@@ -268,10 +268,13 @@ function renderCollectionArt(favorite, artist) {
   const element = $('collection-art');
   const selected = artist && state.selectedArtist !== null;
   const mode = favorite ? 'favorite' : selected ? 'artist' : artist ? 'overview' : 'collage';
+  // Songs of one album share a cover, so different artists go first.
+  const seen = new Set();
+  const firsts = state.collectionTracks.filter(track => !seen.has(track.artist) && seen.add(track.artist));
   const tracks = mode === 'artist'
     ? collectionCovers(state.tracks.filter(track => !track.hidden), state.selectedArtist).slice(0, 1)
-    : mode === 'collage' ? collectionCovers(state.collectionTracks)
-    : mode === 'overview' ? collectionCovers(state.collectionTracks.filter((track, index, all) => all.findIndex(item => item.artist === track.artist) === index)) : [];
+    : mode === 'collage' ? collectionCovers([...firsts, ...state.collectionTracks])
+    : mode === 'overview' ? collectionCovers(firsts) : [];
   const key = JSON.stringify([mode, selected ? state.selectedArtist : null, tracks.map(track => [track.id, track.artist])]);
   if (element.dataset.collectionKey === key) return;
   element.dataset.collectionKey = key;
@@ -507,9 +510,6 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
   decorateTrackArt($('player-art'), track);
   $('now-playing').hidden = false;
   $('notice').hidden = true;
-  const limit = state.contextLimitNotice;
-  if (limit && limit.intent === state.musicIntent) { notice(limit.message); limit.intent = null; }
-  renderContextLimitNotice();
   if (autoplay) setPlayerStatus('Загрузка аудио…', true); else setPlayerStatus('Пауза');
   renderPlaybackState();
   renderProgress();
@@ -578,7 +578,7 @@ function updateTrackDetails() {
   $('full-favorite').classList.toggle('favorite', favorite);
   $('full-favorite').setAttribute('aria-label', favorite ? 'Убрать из избранного' : 'Добавить в избранное');
   $('full-favorite').setAttribute('aria-pressed', String(favorite));
-  renderLyrics(); renderFullProgress(); renderTrackFailure(); renderContextLimitNotice();
+  renderLyrics(); renderFullProgress(); renderTrackFailure();
 }
 
 // Tape moves from the left reel to the right one; its area, not its radius, follows the time.
@@ -660,6 +660,13 @@ function resumeBackgroundPlayback() {
   syncSystemMedia();
 }
 
+async function loadSystemCover(id) {
+  if (state.systemCover?.id === id) return;
+  const cover = state.systemCover = { id, image: null };
+  cover.image = await squareCover(id);
+  if (cover.image && state.systemCover === cover) syncSystemMedia();
+}
+
 function syncSystemMedia() {
   const session = globalThis.navigator?.mediaSession;
   if (!session) return;
@@ -667,10 +674,12 @@ function syncSystemMedia() {
   try {
     if (!track) { session.metadata = null; session.playbackState = 'none'; session.setPositionState?.(); return; }
     const Metadata = globalThis.MediaMetadata;
-    const artist = track.performer || track.artist || '', cover = youtubeCover(track.id);
+    const artist = track.performer || track.artist || '', wide = youtubeCover(track.id);
+    const square = state.systemCover?.id === track.id ? state.systemCover.image : null, cover = square?.src ?? wide;
     if (Metadata && (session.metadata?.title !== track.title || session.metadata?.artist !== artist || (session.metadata?.artwork?.[0]?.src ?? null) !== cover)) {
-      session.metadata = new Metadata({ title: track.title, artist, artwork: cover ? [{ src: cover, sizes: '320x180', type: 'image/jpeg' }] : [] });
+      session.metadata = new Metadata({ title: track.title, artist, artwork: cover ? [{ src: cover, sizes: square?.sizes ?? '320x180', type: 'image/jpeg' }] : [] });
     }
+    if (wide) loadSystemCover(track.id);
     session.playbackState = state.hasPlayedCurrent && !state.audio.paused && !state.audio.ended ? 'playing' : 'paused';
     if (Number.isFinite(state.audio.duration) && state.audio.duration > 0) session.setPositionState?.({ duration: state.audio.duration, playbackRate: state.audio.playbackRate || 1, position: Math.max(0, Math.min(state.audio.duration, state.audio.currentTime || 0)) });
   } catch {}
@@ -852,7 +861,7 @@ function resetOwnerPresentation() {
   state.transfer?.reset();
   state.statsRequest++; state.playlists = []; state.favorites = new Set();
   state.selectedArtist = null; state.selectedPlaylist = null; state.onlyFavorites = false;
-  state.artistListScrollY = 0; state.playlistListScrollY = 0; state.contextLimitNotice = null;
+  state.artistListScrollY = 0; state.playlistListScrollY = 0;
   state.hasPlayedCurrent = false; state.resumeBucket = ''; state.queueUndo = null; state.contextOrder = null; state.previewContext = [];
   state.lyricsOpen = false; state.lyricsCache = new Map(); state.lyricsShown = null; $('lyrics-panel').replaceChildren();
   $('search').value = ''; $('artist-filter').value = ''; $('favorites-filter').setAttribute('aria-pressed', 'false');
@@ -860,7 +869,6 @@ function resetOwnerPresentation() {
   $('total-time').textContent = '0 с'; $('stat-summary').textContent = 'Начни с любимой песни';
   $('rankings').hidden = true; $('stats-empty').hidden = false; $('notice').hidden = true;
   $('playlist-title').textContent = ''; $('detail-title').textContent = ''; $('detail-artist').textContent = '';
-  $('context-limit-notice').hidden = true; $('full-context-limit-notice').hidden = true;
   state.tab = 'library';
 }
 
@@ -936,12 +944,11 @@ async function connectPlayerState(generation) {
         state.preferences = next;
         try { localStorage.setItem(preferenceKey(), JSON.stringify(state.preferences)); } catch {}
         if (changed) { state.queueUndo = null; $('sort-order').value = state.preferences.sort; renderPreferences(); refreshQueueView(); renderLibrary(); }
-        renderContextLimitNotice();
       }
     },
     onStatus: (status, error) => {
       if (!current()) return;
-      $('sync-status').textContent = status === 'invalid' ? `Настройки не синхронизированы: ${error?.message || 'проверь очередь и подборку.'}` : { saved: 'Настройки синхронизированы', saving: 'Сохраняем настройки…', offline: 'Изменения ещё не синхронизированы', conflict: 'Настройки изменились на другом устройстве' }[status] || '';
+      $('sync-status').textContent = status === 'invalid' ? `Настройки не синхронизированы: ${error?.message || 'проверь очередь и подборку.'}` : { offline: 'Нет связи с сервером, настройки сохранятся позже', conflict: 'Настройки изменились на другом устройстве' }[status] || '';
     },
     onConflict: conflict => { if (current()) $('sync-conflict').hidden = !conflict; },
     onChange: metadata => { if (current()) { try { localStorage.setItem(`musica.player.sync.v1.${owner}`, JSON.stringify(metadata)); } catch {} } },
@@ -951,16 +958,6 @@ async function connectPlayerState(generation) {
   let metadata = null; try { metadata = JSON.parse(localStorage.getItem(`musica.player.sync.v1.${owner}`)); } catch {}
   if (state.preferences.queue.length > PREFERENCE_LIMIT) metadata = { ...metadata, dirty: true };
   await sync.connect(state.preferences, legacy, metadata);
-}
-
-function renderContextLimitNotice() {
-  const context = state.preferences.context;
-  const limited = state.contextLimitNotice;
-  const matches = limited && limited.context.length === context.length && limited.context.every((id, index) => id === context[index]);
-  for (const id of ['context-limit-notice', 'full-context-limit-notice']) {
-    $(id).hidden = !matches;
-    $(id).textContent = matches ? 'В подборке играют 500 песен. Остальные доступны в библиотеке.' : '';
-  }
 }
 
 function recordResume(force = false, completed = false, activity = false) {
@@ -1063,13 +1060,13 @@ function cleanupQueueDrag() {
 function clearUpcoming() {
   const undo = { queue: [...state.preferences.queue], context: [...state.preferences.context], contextTrack: state.preferences.contextTrack, repeat: state.preferences.repeat, owner: state.userId, generation: state.sessionGeneration, revision: state.queueRevision + 1 };
   state.preferences = { ...state.preferences, queue: [], context: [], contextTrack: null, repeat: 'off' }; state.queueUndo = undo;
-  savePreferences(); renderPreferences(); refreshQueueView(); renderContextLimitNotice();
+  savePreferences(); renderPreferences(); refreshQueueView();
 }
 
 function restoreUpcoming(undo) {
   if (state.queueUndo !== undo || undo.owner !== state.userId || undo.generation !== state.sessionGeneration || undo.revision !== state.queueRevision) return;
   state.preferences = validatePreferences({ ...state.preferences, queue: undo.queue, context: undo.context, contextTrack: undo.contextTrack, repeat: undo.repeat }, state.tracks);
-  state.queueUndo = null; savePreferences(); renderPreferences(); refreshQueueView(); renderContextLimitNotice();
+  state.queueUndo = null; savePreferences(); renderPreferences(); refreshQueueView();
 }
 
 function preferenceKey() { return `musica.player.v2.${state.userId}`; }
@@ -1091,17 +1088,12 @@ function restorePreferences() {
 
 function setContext(ids, applyShuffle = false, current = null) {
   state.queueUndo = null;
-  const oversized = new Set(ids).size > PREFERENCE_LIMIT; state.contextLimitNotice = null;
   const original = ids;
   if (applyShuffle && state.preferences.shuffle) ids = shuffledQueue(ids, current);
   state.preferences = validatePreferences({ ...state.preferences, context: ids, contextTrack: current }, state.tracks);
   rememberContextOrder(original);
-  if (oversized) {
-    const message = 'В очередь воспроизведения включены 500 песен из этой подборки, включая выбранную. Остальные можно включить из библиотеки.';
-    state.contextLimitNotice = { message, context: state.preferences.context, intent: state.musicIntent }; notice(message);
-  }
   savePreferences();
-  refreshQueueView(); renderContextLimitNotice();
+  refreshQueueView();
 }
 
 function contextOrderKey() { return `musica.order.v1.${state.userId}`; }
@@ -1162,7 +1154,6 @@ async function refreshLibrary() {
   state.preferences = sanitized;
   // Bootstrap reads occur before restoring owner-local preferences and connecting sync.
   if (changed && state.sync && !state.sync.disposed) savePreferences();
-  renderContextLimitNotice();
   refreshQueueView();
   renderLibrary();
   renderPlaylists();

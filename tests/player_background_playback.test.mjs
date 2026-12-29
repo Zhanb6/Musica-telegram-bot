@@ -25,8 +25,8 @@ function fixture({ queue = ['b', 'b'], repeat = 'off', playResults = [] } = {}) 
   }
   class Reporter { constructor(id, _transport, options) { this.id = id; this.options = options; this.events = []; reporters.push(this); } sample() {} playing() { this.events.push('playing'); } transition(type) { this.events.push(type); } close() { this.events.push('closed'); } progress() { this.events.push('progress'); } }
   const nodes = new Map(); const $ = id => { if (!nodes.has(id)) nodes.set(id, { hidden: false, append() {}, setAttribute() {} }); return nodes.get(id); };
-  const context = vm.createContext({ state, $, youtubeCover, navigator: { mediaSession: media }, MediaMetadata: class { constructor(data) { Object.assign(this, data); } }, document: { createElement: () => { const a = new Audio(); audios.push(a); return a; } }, transport: {}, scopedTransport: x => x, PlaybackReporter: Reporter, validatePreferences, nextPlayback,
-    recordResume() {}, savePreferences() {}, refreshQueueView() {}, updateTrackDetails() {}, decorateTrackArt() {}, renderPlaybackState() {}, renderContextLimitNotice() {}, renderProgress() {}, measurePlayer() {}, setPlayerStatus: s => statuses.push(s), notice() {}, failTrack() {}, request: async (path, _body, options) => { requests.push([path, options.method]); return {}; },
+  const context = vm.createContext({ state, $, youtubeCover, squareCover: async () => null, navigator: { mediaSession: media }, MediaMetadata: class { constructor(data) { Object.assign(this, data); } }, document: { createElement: () => { const a = new Audio(); audios.push(a); return a; } }, transport: {}, scopedTransport: x => x, PlaybackReporter: Reporter, validatePreferences, nextPlayback,
+    recordResume() {}, savePreferences() {}, refreshQueueView() {}, updateTrackDetails() {}, decorateTrackArt() {}, renderPlaybackState() {}, renderProgress() {}, measurePlayer() {}, setPlayerStatus: s => statuses.push(s), notice() {}, failTrack() {}, request: async (path, _body, options) => { requests.push([path, options.method]); return {}; },
   });
   vm.runInContext(section('function noteMusicSelection(', '\nfunction trackRow(') + section('function retireAudio(', '\nfunction openFullPlayer(') + section('function resumeBackgroundPlayback(', '\nfunction ranking('), context);
   return { requests, context, state, tracks, reporters, audios, statuses, media };
@@ -69,6 +69,17 @@ test('lock screen gets the cover and refreshes it for a song with the same title
   f.context.syncSystemMedia(); assert.equal(f.media.metadata, first);
   f.state.current = song('video000002'); f.context.syncSystemMedia(); assert.equal(f.media.metadata.artwork[0].src, 'https://i.ytimg.com/vi/video000002/mqdefault.jpg');
   f.state.current = song('not a video'); f.context.syncSystemMedia(); assert.equal(f.media.metadata.artwork.length, 0);
+});
+
+test('lock screen swaps the wide cover for a square one once, and ignores a late cover of the previous song', async () => {
+  const f = fixture(), waiting = {}; let calls = 0; const song = id => ({ id, title: id, artist: 'Artist', supported: true });
+  f.context.squareCover = id => { calls++; return new Promise(resolve => { waiting[id] = () => resolve({ src: `data:${id}`, sizes: '512x512' }); }); };
+  f.state.csrf = 'csrf'; f.state.audio = { paused: false, currentTime: 0 };
+  f.state.current = song('video000001'); f.context.syncSystemMedia(); f.context.syncSystemMedia(); assert.equal(calls, 1);
+  f.state.current = song('video000002'); f.context.syncSystemMedia();
+  waiting.video000001(); await new Promise(setImmediate); assert.match(f.media.metadata.artwork[0].src, /video000002\/mqdefault/);
+  waiting.video000002(); await new Promise(setImmediate); const { src, sizes } = f.media.metadata.artwork[0]; assert.equal(src, 'data:video000002'); assert.equal(sizes, '512x512');
+  f.context.syncSystemMedia(); assert.equal(calls, 2); assert.equal(f.media.metadata.artwork[0].src, 'data:video000002');
 });
 
 test('pagehide reports progress while real audio continues and pause only when media actually pauses', () => {

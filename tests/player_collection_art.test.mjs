@@ -22,6 +22,8 @@ test('music collage handles zero through four covers and keeps image nodes on un
     const previous = art.children; const calls = images; context.renderCollectionArt(false, false);
     assert.equal(art.children, previous); assert.equal(images, calls);
   }
+  state.collectionTracks = ['A', 'A', 'A', 'B', 'C'].map((artist, index) => ({ id: `video00001${index}`, artist }));
+  context.renderCollectionArt(false, false); assert.deepEqual(art.children.map(tile => tile.image.id), ['video000010', 'video000013', 'video000014', 'video000011']);
   state.selectedArtist = 'A'; state.tracks = [{ id: 'video000010', artist: 'B' }, { id: 'video000011', artist: 'A', hidden: true }, { id: 'video000012', artist: 'A' }];
   context.renderCollectionArt(false, true); assert.equal(art.children[0].image.id, 'video000012');
   context.renderCollectionArt(true, true); assert.equal(art.children[0].icon, 'heart');
