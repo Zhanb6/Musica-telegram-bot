@@ -1111,12 +1111,9 @@ body.keyboard-open .search-field input.compact-search-input {
 .transfer-content .transfer-choice>span {flex:1;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;}
 .transfer-content .transfer-candidate strong {white-space:normal;overflow-wrap:anywhere;}
 .transfer-launch {margin:0 0 16px;max-width:100%;white-space:normal;}
-.transfer-sources {color:var(--accent,var(--accent));font-size:14px;line-height:1.5;}
 .transfer-help {margin:12px 0 20px;line-height:1.55;}
 .transfer-help summary {cursor:pointer;min-height:44px;display:flex;align-items:center;}
 .transfer-help p {color:var(--muted,var(--muted));font-size:14px;}
-.transfer-file {display:flex;flex-direction:column;align-items:flex-start;gap:12px;margin-bottom:16px;}
-.transfer-file input {max-width:100%;font-size:16px;}
 #action-content textarea {box-sizing:border-box;width:100%;min-height:120px;margin-bottom:16px;background:var(--surface-raised);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:12px;font:inherit;font-size:16px;resize:vertical;}
 .transfer-controls {display:flex;flex-wrap:wrap;gap:10px;margin:16px 0;}
 .transfer-list {display:flex;flex-direction:column;gap:8px;}

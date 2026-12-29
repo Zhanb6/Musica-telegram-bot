@@ -154,29 +154,27 @@ export class PlaylistTransfer {
     const button = (label, action, className = 'chip') => { const node = el('button', label, className); node.type = 'button'; node.addEventListener('click', action); return node; };
     const locked = this.busy || this.searching;
     const fragment = document.createDocumentFragment();
-    fragment.append(el('p', 'Spotify · Яндекс Музыка · Apple Music · другие сервисы', 'transfer-sources'),
-      el('p', 'Вставь ссылку на открытый плейлист, проверь найденные версии и сохрани их здесь. Аудио найдём через поиск YouTube; версии могут отличаться от оригинала.', 'section-description'));
+    fragment.append(el('p', 'Открытый плейлист из Spotify, Яндекс Музыки или Apple Music. Песни найдём на YouTube.', 'section-description'));
     const help = el('details', '', 'transfer-help'); help.append(el('summary', 'Какие ссылки и файлы поддерживаются?'));
     help.append(el('p', 'Spotify: в настройках конфиденциальности запроси «Скачать данные» и выбери JSON с плейлистами или сохранёнными песнями.'),
       el('p', 'Apple Music на Mac: выбери плейлист → Файл → Медиатека → Экспортировать плейлист → TXT.'),
       el('p', 'Для ссылки открой общий доступ к плейлисту и скопируй его адрес в Spotify, Яндекс Музыке или Apple Music. Пароли и подключение аккаунта не нужны. Если сервис отдаёт только часть списка, покажем предупреждение перед переносом.'),
       el('p', 'Для других сервисов или закрытых подборок используй CSV/TXT либо список «Исполнитель — Песня», по одной песне в строке.'),
       el('p', 'До 1 МБ; до 500 записей в плейлисте, 25 плейлистов и 1000 записей в одном файле. Список и выбор хранятся только до перезагрузки приложения.'));
-    fragment.append(help);
     if (!this.playlists.length) {
       const form = el('form', '', 'transfer-link');
       const link = el('input'); link.type = 'url'; link.required = true; link.maxLength = 2048; link.inputMode = 'url'; link.enterKeyHint = 'go'; link.placeholder = 'Ссылка на плейлист'; link.setAttribute('aria-label', 'Ссылка на плейлист'); link.value = this.url; link.disabled = locked;
       link.addEventListener('input', () => { this.url = link.value; });
       const open = el('button', this.busy ? 'Открываем…' : 'Открыть плейлист', 'primary-button'); open.type = 'submit'; open.disabled = locked;
       form.addEventListener('submit', event => { event.preventDefault(); this.loadLink(); }); form.append(link, open); fragment.append(form);
-      const fallback = el('details', '', 'transfer-help'); fallback.append(el('summary', 'Или загрузить файл / вставить список'));
-      const label = el('label', 'Выбрать CSV, TXT или JSON', 'chip transfer-file');
-      const file = document.createElement('input'); file.type = 'file'; file.accept = '.csv,.txt,.tsv,.json,text/plain,text/csv,application/json'; file.disabled = locked;
+      const fallback = el('details', '', 'transfer-help'); fallback.append(el('summary', 'Загрузить файл или вставить список'));
+      const label = el('label', 'Выбрать CSV, TXT или JSON', 'chip file-button');
+      const file = document.createElement('input'); file.type = 'file'; file.className = 'sr-only'; file.accept = '.csv,.txt,.tsv,.json,text/plain,text/csv,application/json'; file.disabled = locked;
       file.setAttribute('aria-label', 'Файл со списком песен'); file.addEventListener('change', () => { const chosen = file.files?.[0]; if (chosen) this.load(chosen); }); label.append(file);
       const text = el('textarea'); text.rows = 5; text.placeholder = 'Исполнитель — Песня\nИсполнитель — Другая песня'; text.setAttribute('aria-label', 'Список песен'); text.value = this.text; text.maxLength = MAX_EXPORT_BYTES; text.disabled = locked;
       text.addEventListener('input', () => { this.text = text.value; });
       const read = button('Прочитать список', () => this.load(new File([this.text], 'Мой плейлист.txt', { type: 'text/plain' })), 'primary-button'); read.disabled = locked;
-      fallback.append(label, text, read); fragment.append(fallback);
+      fallback.append(label, text, read); fragment.append(fallback, help);
     } else {
       const source = this.playlists[this.selected];
       const select = document.createElement('select'); select.setAttribute('aria-label', 'Плейлист для переноса'); select.disabled = locked || Boolean(this.playlist);

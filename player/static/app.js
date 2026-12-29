@@ -581,6 +581,13 @@ function updateTrackDetails() {
   renderLyrics(); renderFullProgress(); renderTrackFailure(); renderContextLimitNotice();
 }
 
+// Tape moves from the left reel to the right one; its area, not its radius, follows the time.
+function renderReels() {
+  const slider = $('full-seek'), played = Math.min(1, Math.max(0, Number(slider.value) / Number(slider.max) || 0));
+  const radius = share => Math.sqrt(64 + share * 161).toFixed(2);
+  $('reel-left').setAttribute('r', radius(1 - played)); $('reel-right').setAttribute('r', radius(played));
+}
+
 function renderFullProgress() {
   if (!state.preview) return;
   const preview = previewPlayback(state.preview, state.current, state.audio, playbackPosition());
@@ -589,6 +596,7 @@ function renderFullProgress() {
   $('full-seek').disabled = !preview.canSeek;
   $('full-seek').max = String(preview.duration || 100);
   if (!state.seeking || !preview.isCurrent) $('full-seek').value = String(preview.position);
+  renderReels();
   $('full-seek').setAttribute('aria-valuetext', `${clock(preview.position)} из ${clock(preview.duration)}`);
   const status = preview.isCurrent ? $('player-status').textContent : state.preview.supported === false ? state.preview.reason || 'Аудио недоступно' : 'Нажми ▶, чтобы начать';
   $('full-status').textContent = ['Играет', 'Пауза'].includes(status) ? '' : status;
@@ -765,13 +773,13 @@ function switchTab(tab, { root = false } = {}) {
   $('library-view').hidden = !['library', 'artists'].includes(tab) || Boolean(state.libraryChild);
   $('history-view').hidden = tab !== 'library' || state.libraryChild !== 'history';
   $('mix-view').hidden = tab !== 'library' || state.libraryChild !== 'mix';
-  for (const name of ['discover', 'playlists', 'stats']) $(`${name}-view`).hidden = tab !== name;
+  $('stats-view').hidden = tab !== 'library' || state.libraryChild !== 'stats';
+  for (const name of ['discover', 'playlists']) $(`${name}-view`).hidden = tab !== name;
   document.querySelectorAll('[data-tab]').forEach(button => {
     button.classList.toggle('active', button.dataset.tab === tab);
     if (button.dataset.tab === tab) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   });
-  if (tab === 'stats') loadStats();
   if (tab === 'playlists') renderPlaylists();
   if (tab === 'library' || tab === 'artists') renderLibrary();
   syncBackButton();
@@ -1425,6 +1433,7 @@ function openLibraryChild(kind) {
   if (state.onlyHidden) leaveHiddenLibrary();
   state.selectedArtist = null; state.libraryChild = kind; switchTab('library');
   if (kind === 'history') { renderHistory(); if (!state.history.loaded) loadHistory(); }
+  if (kind === 'stats') loadStats();
   if (kind === 'mix') { renderMix(); if (!state.mix.ids.length) loadMix(); }
 }
 
@@ -1509,16 +1518,16 @@ function openRecognition() {
   const epoch = ++state.recognitionEpoch;
   const identity = { owner: state.userId, generation: state.sessionGeneration, csrf: state.csrf }; state.recognitionIdentity = identity;
   const valid = () => state.recognitionEpoch === epoch && state.userId === identity.owner && state.sessionGeneration === identity.generation && state.csrf === identity.csrf;
-  content.append(textElement('p', 'section-description', 'Запиши до 12 секунд или выбери короткий фрагмент до 15 секунд и 5 МБ. Звук отправится в Shazam для распознавания.'));
-  const status = textElement('p', 'recognition-status', 'Музыка рядом? Нажми на микрофон.'); status.id = 'recognition-status'; status.setAttribute('role', 'status');
+  content.append(textElement('p', 'section-description', 'Запишем до 12 секунд и отправим звук в Shazam.'));
+  const status = textElement('p', 'recognition-status', ''); status.id = 'recognition-status'; status.setAttribute('role', 'status');
   const controls = textElement('div', 'recognition-controls', '');
   const record = textElement('button', 'primary-button', 'Записать 12 секунд'); record.type = 'button'; record.id = 'recognition-record';
   const stop = textElement('button', 'chip', 'Распознать сейчас'); stop.type = 'button'; stop.id = 'recognition-stop'; stop.hidden = true;
   const cancel = textElement('button', 'chip', 'Отмена'); cancel.type = 'button'; cancel.addEventListener('click', () => closeSheet($('action-dialog')));
-  const fileLabel = textElement('label', 'recognition-file', 'Или загрузить аудиофрагмент');
-  const file = document.createElement('input'); file.type = 'file'; file.accept = 'audio/*,video/mp4,video/webm'; file.id = 'recognition-file'; fileLabel.append(file);
+  const fileLabel = textElement('label', 'chip file-button', 'Выбрать аудиофайл');
+  const file = document.createElement('input'); file.type = 'file'; file.accept = 'audio/*,video/mp4,video/webm'; file.id = 'recognition-file'; file.className = 'sr-only'; fileLabel.append(file);
   const result = textElement('div', 'recognition-result', ''); result.id = 'recognition-result';
-  controls.append(record, stop, cancel); content.append(status, controls, fileLabel, result);
+  controls.append(record, stop, cancel); content.append(status, controls, fileLabel, textElement('p', 'secondary', 'Файл до 15 секунд и 5 МБ'), result);
   const recorder = new RecognitionRecorder({
     onStatus: (kind, message) => {
       if (!valid() || state.recognition !== recorder) return;
@@ -1686,7 +1695,7 @@ function updateDiscoverInput() {
   state.searchQuery = $('discover-query').value.trim(); state.searchResults = [];
   try { $('discover-submit').textContent = discoveryTarget(state.searchQuery).kind === 'link' ? 'Добавить песню' : 'Найти'; }
   catch { $('discover-submit').textContent = 'Найти'; }
-  $('discover-status').textContent = state.searchQuery ? 'Сначала покажем песни из твоей библиотеки.' : 'Введи название, исполнителя или ссылку YouTube.';
+  $('discover-status').textContent = state.searchQuery ? 'Сначала покажем песни из твоей библиотеки.' : 'Несколько песен раздели точкой с запятой или вставь списком.';
   renderDiscover();
 }
 
@@ -1731,7 +1740,7 @@ async function searchMusic(event, { plainText = false } = {}) {
       state.searchResults = [...found]; renderDiscover();
     }
     const count = found.length + searches.flatMap(target => localSearchTracks(state.tracks, target.query)).length;
-    $('discover-status').textContent = failed.length ? `Не удалось найти: ${failed.join('; ')}. Попробуй ещё раз.` : count ? 'Нажми на песню, чтобы включить, или на стрелку, чтобы скачать. Можно выбрать сразу несколько.' : 'Ничего не нашлось. Попробуй другое название.';
+    $('discover-status').textContent = failed.length ? `Не удалось найти: ${failed.join('; ')}. Попробуй ещё раз.` : count ? 'Нажатие включает песню, стрелка только скачивает.' : 'Ничего не нашлось. Попробуй другое название.';
   } catch (error) { if (requestId === state.searchRequest) $('discover-status').textContent = error.message; }
 }
 
@@ -1863,6 +1872,7 @@ function goBack() {
     state.selectedPlaylist = null; renderPlaylists();
     scrollPageTo({ top: state.playlistListScrollY || 0, behavior: 'instant' }); return;
   }
+  if (state.tab === 'library' && state.libraryChild === 'stats') { openLibraryChild('history'); return; }
   if (state.tab === 'library' && state.libraryChild) { state.libraryChild = null; switchTab('library'); return; }
   if (state.tab === 'library' && state.onlyHidden) { leaveHiddenLibrary(); renderLibrary(); scrollPageTo({ top: 0, behavior: 'instant' }); }
 }
@@ -1893,6 +1903,8 @@ $('sync-local').addEventListener('click', () => state.sync?.keepLocal());
 $('open-history').addEventListener('click', () => openLibraryChild('history'));
 $('open-mix').addEventListener('click', () => openLibraryChild('mix'));
 $('history-back').addEventListener('click', goBack);
+$('open-stats').addEventListener('click', () => openLibraryChild('stats'));
+$('stats-back').addEventListener('click', goBack);
 $('mix-back').addEventListener('click', goBack);
 $('history-more').addEventListener('click', () => loadHistory());
 $('history-refresh').addEventListener('click', () => loadHistory(true));
@@ -1984,7 +1996,7 @@ $('empty-action').addEventListener('click', () => {
   else switchTab('discover');
 });
 $('refresh-stats').addEventListener('click', () => loadStats());
-$('stats-to-library').addEventListener('click', () => switchTab('library'));
+$('stats-to-library').addEventListener('click', () => switchTab('library', { root: true }));
 document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => { if (button.dataset.tab === 'artists') state.selectedArtist = null; switchTab(button.dataset.tab, { root: true }); }));
 document.querySelectorAll('[data-period]').forEach(button => button.addEventListener('click', () => {
   state.period = button.dataset.period;
@@ -2044,6 +2056,7 @@ for (const id of ['seek', 'full-seek']) {
     if (!state.seeking) { noteMusicSelection(); state.reporter?.transition('seek', state.audio.currentTime); }
     state.seeking = true; state.seekTarget = Number(slider.value);
     $(id === 'seek' ? 'elapsed' : 'full-elapsed').textContent = clock(slider.value);
+    if (id === 'full-seek') renderReels();
   });
   slider.addEventListener('change', () => {
     if (!canUse() || !Number.isFinite(state.audio.duration)) return;
