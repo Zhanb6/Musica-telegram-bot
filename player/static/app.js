@@ -13,7 +13,7 @@ import { previewPlayback } from './preview.mjs';
 import { keyboardViewport, keyboardEditorFrame } from './viewport.mjs';
 import { libraryTracks, groupArtists, ownedArtistTopics } from './library.mjs';
 import { discoveryTarget, discoveryIdentity, localSearchTracks, matchesSearch, searchQueries, readSearchRecents, rememberSearch } from './discovery.mjs';
-import { PREFERENCE_LIMIT, validatePreferences, nextPlayback, consumeQueuedRequest, queueRequestIsCurrent, shuffledQueue, upcomingPlayback } from './preferences.mjs';
+import { PREFERENCE_LIMIT, validatePreferences, nextPlayback, consumeQueuedRequest, queueRequestIsCurrent, shuffledQueue, upcomingPlayback, moveUpcoming } from './preferences.mjs';
 
 const $ = id => document.getElementById(id);
 const telegram = window.Telegram?.WebApp;
@@ -1125,6 +1125,15 @@ function setManualQueue(ids) {
   refreshQueueView();
 }
 
+function reorderContext(from, to) {
+  state.queueUndo = null;
+  const context = moveUpcoming(state.preferences, state.current?.id, from, to);
+  state.preferences = validatePreferences({ ...state.preferences, context }, state.tracks);
+  // With shuffle on, turning it off still brings back the order of the collection.
+  if (!state.preferences.shuffle) rememberContextOrder(context);
+  savePreferences(); refreshQueueView();
+}
+
 function renderPreferences() {
   $('shuffle').setAttribute('aria-pressed', String(state.preferences.shuffle));
   $('collection-shuffle').setAttribute('aria-pressed', String(state.preferences.shuffle));
@@ -1366,6 +1375,8 @@ function renderQueue() {
   if (undo && undo.revision === state.queueRevision && undo.owner === state.userId && undo.generation === state.sessionGeneration) content.append(actionButton('Отменить очистку', () => restoreUpcoming(undo), 'chip'));
   if (state.preferences.repeat !== 'off') content.append(textElement('p', 'queue-repeat', state.preferences.repeat === 'one' ? 'Повтор песни' : 'Повтор подборки'));
   const upcoming = upcomingPlayback(state.preferences, state.current?.id).filter(item => state.tracks.some(track => track.id === item.id));
+  const anchor = state.preferences.contextTrack || state.current?.id;
+  let contextIndex = 0;
   if (!upcoming.length) content.append(textElement('p', 'section-description', 'Следующих песен пока нет. Добавь песню через ···.'));
   for (const item of upcoming) {
     const track = state.tracks.find(track => track.id === item.id);
@@ -1406,6 +1417,19 @@ function renderQueue() {
         onMove: target => { const ids = [...state.preferences.queue]; const [id] = ids.splice(item.index, 1); ids.splice(target, 0, id); setManualQueue(ids); },
       }));
       entry.append(controls);
+    } else {
+      const index = contextIndex++;
+      // Repeating returns to the playing song last, so it has no place to move to.
+      if (!item.repeat && item.id !== anchor) {
+        entry.classList.add('queue-context-item'); entry.dataset.queueIndex = String(index);
+        const handle = textElement('button', 'icon-button queue-drag-handle', ''); handle.append(icon('grip')); handle.type = 'button'; handle.setAttribute('aria-label', `Перетащить: ${track.title}`);
+        entry.append(handle);
+        state.queueDragCleanups.push(bindQueueDrag(handle, { index,
+          isCurrent: () => state.actionView === 'queue' && $('action-dialog').open && !$('action-dialog').classList.contains('sheet-closing') && revision === state.queueRevision,
+          getTargets: () => [...$('action-content').querySelectorAll('.queue-context-item')].map(element => ({ index: Number(element.dataset.queueIndex), element })),
+          onMove: target => reorderContext(index, target),
+        }));
+      }
     }
     content.append(entry);
   }

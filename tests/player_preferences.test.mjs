@@ -175,3 +175,19 @@ test('large contexts keep stable order and the selected anchor beyond the limit;
     const first = ids.indexOf(value.context[0]); assert.deepEqual(value.context, ids.slice(first, first + 2000)); assert.equal(value.queue.length, 2001);
   }
 });
+
+test('moving an upcoming song changes only the automatic order that will really play', async () => {
+  const { upcomingPlayback, moveUpcoming } = await import('../player/static/preferences.mjs');
+  for (const repeat of ['off', 'all']) for (const contextTrack of ['b', null]) {
+    const base = { queue: [], context: ['a', 'b', 'c', 'd', 'e'], contextTrack, repeat };
+    const before = upcomingPlayback(base, contextTrack).map(item => item.id), movable = before.filter(id => id !== contextTrack).length;
+    for (let from = 0; from < movable; from++) for (let to = 0; to < movable; to++) {
+      const expected = [...before]; expected.splice(to, 0, expected.splice(from, 1)[0]);
+      const context = moveUpcoming(base, contextTrack, from, to);
+      assert.deepEqual([...context].sort(), ['a', 'b', 'c', 'd', 'e']);
+      assert.deepEqual(upcomingPlayback({ ...base, context }, contextTrack).map(item => item.id), expected, `${repeat} ${contextTrack} ${from}>${to}`);
+    }
+  }
+  const requested = { queue: ['e'], context: ['a', 'b', 'c', 'd'], contextTrack: 'a', repeat: 'off' };
+  assert.deepEqual(upcomingPlayback({ ...requested, context: moveUpcoming(requested, 'a', 2, 0) }, 'a').map(item => item.id), ['e', 'd', 'b', 'c']);
+});

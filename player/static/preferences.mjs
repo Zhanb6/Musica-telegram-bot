@@ -87,3 +87,12 @@ export function upcomingPlayback(preferences, current) {
   }
   return upcoming;
 }
+
+// Move one automatic song of the upcoming list; songs already played stay in front of it.
+export function moveUpcoming(preferences, current, from, to) {
+  const upcoming = upcomingPlayback(preferences, current).filter(item => item.index === null).map(item => item.id);
+  const listed = new Set(upcoming);
+  const [id] = upcoming.splice(from, 1);
+  upcoming.splice(to, 0, id);
+  return [...preferences.context.filter(item => !listed.has(item)), ...upcoming];
+}

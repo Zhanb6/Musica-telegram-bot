@@ -3,7 +3,6 @@ export function bindQueueDrag(handle, { index, isCurrent, getTargets, onMove }) 
   const document = handle.ownerDocument;
   const window = document.defaultView;
   let gesture = null;
-  let timer = null;
   let frame = null;
   let highlighted = null;
   const listen = (target, name, callback, options) => {
@@ -11,18 +10,21 @@ export function bindQueueDrag(handle, { index, isCurrent, getTargets, onMove }) 
     return () => target.removeEventListener(name, callback, options);
   };
   const cleanups = [];
+  let permanent = 0;
   const clearHighlight = () => {
-    highlighted?.classList.remove('queue-drag-target');
+    highlighted?.classList.remove('queue-drag-target', 'queue-drag-after');
     highlighted = null;
   };
   const reset = () => {
     const previous = gesture;
     gesture = null;
-    if (timer !== null) window.clearTimeout(timer);
     if (frame !== null) window.cancelAnimationFrame(frame);
-    timer = frame = null;
+    frame = null;
     clearHighlight();
     handle.classList.remove('queue-drag-active');
+    previous?.row?.classList.remove('queue-drag-row');
+    previous?.row?.style?.removeProperty('transform');
+    while (cleanups.length > permanent) cleanups.pop()();
     if (previous && handle.hasPointerCapture?.(previous.id)) {
       handle.releasePointerCapture(previous.id);
     }
@@ -34,9 +36,19 @@ export function bindQueueDrag(handle, { index, isCurrent, getTargets, onMove }) 
     const rows = targets();
     let candidate = null;
     let distance = Infinity;
-    for (const row of rows) {
-      const rect = row.element.getBoundingClientRect();
-      const delta = Math.abs(gesture.y - (rect.top + rect.bottom) / 2);
+    const boxes = rows.map(row => {
+      const rect = row.element.getBoundingClientRect(), shift = row.element === gesture.row ? gesture.shift : 0;
+      return { row, top: rect.top - shift, bottom: rect.bottom - shift };
+    });
+    const own = boxes.find(box => box.row.element === gesture.row);
+    if (own) {
+      // The row follows the finger but never leaves its list.
+      const wanted = gesture.y - gesture.startY + (gesture.scroller?.scrollTop ?? 0) - gesture.startScroll;
+      gesture.shift = Math.max(boxes[0].top - own.top, Math.min(boxes.at(-1).bottom - own.bottom, wanted));
+      gesture.row.style?.setProperty('transform', `translateY(${gesture.shift}px)`);
+    }
+    for (const { row, top, bottom } of boxes) {
+      const delta = Math.abs(gesture.y - (top + bottom) / 2);
       if (delta < distance) { distance = delta; candidate = row; }
     }
     gesture.target = candidate?.index ?? index;
@@ -44,6 +56,7 @@ export function bindQueueDrag(handle, { index, isCurrent, getTargets, onMove }) 
     if (candidate && candidate.index !== index) {
       highlighted = candidate.element;
       highlighted.classList.add('queue-drag-target');
+      if (candidate.index > index) highlighted.classList.add('queue-drag-after');
     }
   };
   const findScroller = () => {
@@ -75,25 +88,22 @@ export function bindQueueDrag(handle, { index, isCurrent, getTargets, onMove }) 
   const down = event => {
     if (gesture || event.isPrimary === false || event.button !== 0 || !isCurrent()) return;
     event.stopPropagation();
-    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, startY: event.clientY, ready: false, active: false, target: index, scroller: null };
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY, startY: event.clientY, active: false, target: index, scroller: null, row: null, shift: 0, startScroll: 0 };
     handle.setPointerCapture?.(event.pointerId);
-    timer = window.setTimeout(() => {
-      timer = null;
-      if (!current()) { reset(); return; }
-      gesture.ready = true;
-    }, 230);
+    cleanups.push(listen(document, 'keydown', event => { if (event.key === 'Escape') reset(); }));
+    cleanups.push(listen(document, 'visibilitychange', () => { if (document.hidden) reset(); }));
+    cleanups.push(listen(window, 'blur', reset));
   };
   const move = event => {
     if (!gesture || event.pointerId !== gesture.id) return;
     event.stopPropagation();
     if (!current()) { reset(); return; }
     const distance = Math.hypot(event.clientX - gesture.x, event.clientY - gesture.startY);
-    // Moving before the hold is deliberate scrolling/cancellation, never reorder.
-    if (!gesture.ready && distance >= 6) { reset(); return; }
     gesture.y = event.clientY;
-    if (gesture.ready && distance >= 6 && !gesture.active) {
+    if (distance >= 6 && !gesture.active) {
       gesture.active = true;
-      gesture.scroller = findScroller();
+      gesture.scroller = findScroller(); gesture.startScroll = gesture.scroller?.scrollTop ?? 0;
+      gesture.row = targets().find(row => row.index === index)?.element ?? null; gesture.row?.classList.add('queue-drag-row');
       handle.classList.add('queue-drag-active');
       frame = window.requestAnimationFrame(tick);
     }
@@ -119,8 +129,6 @@ export function bindQueueDrag(handle, { index, isCurrent, getTargets, onMove }) 
   cleanups.push(listen(handle, 'pointercancel', cancel));
   cleanups.push(listen(handle, 'lostpointercapture', cancel));
   cleanups.push(listen(handle, 'click', event => { event.preventDefault(); event.stopPropagation(); }));
-  cleanups.push(listen(document, 'keydown', event => { if (event.key === 'Escape') reset(); }));
-  cleanups.push(listen(document, 'visibilitychange', () => { if (document.hidden) reset(); }));
-  cleanups.push(listen(window, 'blur', reset));
+  permanent = cleanups.length;
   return () => { reset(); cleanups.splice(0).forEach(cleanup => cleanup()); };
 }
