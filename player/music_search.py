@@ -11,7 +11,8 @@ SONGS_ONLY = "EgWKAQIIAWoKEAkQBRAKEAMQBA=="
 CLIENT = {"clientName": "WEB_REMIX", "clientVersion": "1.20260801.01.00", "hl": "ru", "gl": "KZ"}
 VARIANT = re.compile(
     r"\b(?:karaoke|караоке|cover|кавер|remix|ремикс|slowed|reverb|spee?d\s*up|sped\s*up|nightcore|live|lyrics?"
-    r"|текст|минус|минусовка|instrumental|reaction|реакция|bass\s*boosted|8d|ai)\b", re.IGNORECASE,
+    r"|текст|минус|минусовка|instrumental|reaction|реакция|bass\s*boosted|8d|ai"
+    r"|made\s+popular\s+by|originally\s+performed|tribute|(?:vocal|backing)\s+version)\b", re.IGNORECASE,
 )
 LETTERS = {
     **dict(zip("абвгдезийклмнопрстуфыэіқңғәөұүһ", "abvgdeziiklmnoprstufieikngaouuh")),
@@ -89,8 +90,9 @@ def merge(query, songs, videos, max_duration, limit=10):
             strong, loose = [], strong + loose
     else:
         originals = [video for video in videos if not VARIANT.search(video["title"])]
-        variants = [video for video in videos if VARIANT.search(video["title"])]
-        strong.sort(key=lambda song: bool(VARIANT.search(song["title"])))
+        variants = [song for song in strong if VARIANT.search(f"{song['artist']} {song['title']}")]
+        strong = [song for song in strong if song not in variants]
+        variants += [video for video in videos if VARIANT.search(video["title"])]
     results, seen = [], set()
     for entry in strong[:6] + originals + variants + loose:
         key = entry.get("key") or bot.song_key(entry["artist"], entry["title"])

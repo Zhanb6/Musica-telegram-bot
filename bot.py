@@ -190,6 +190,36 @@ def search_youtube(query: str) -> list[tuple[str, str, str, int | None]]:
     return results
 
 
+async def search_songs(query: str) -> list[dict]:
+    import aiohttp
+    from player.music_search import search_songs as search
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as session:
+        return await search(session, query)
+
+
+async def search_music(query: str) -> list[tuple[str, str, str, int | None]]:
+    """Merge YouTube Music songs with ordinary videos; one working source is enough."""
+    from player.music_search import merge
+    songs, videos = await asyncio.gather(
+        search_songs(query), asyncio.to_thread(search_youtube, query), return_exceptions=True,
+    )
+    if isinstance(songs, BaseException):
+        LOG.warning("Could not search YouTube Music: %s", songs)
+        songs = []
+    if isinstance(videos, BaseException):
+        if not songs:
+            raise videos
+        LOG.warning("Could not search YouTube: %s", videos)
+        videos = []
+    videos = [{"url": url, "title": label, "artist": "", "key": key, "duration_seconds": duration}
+              for url, label, key, duration in videos]
+    return [
+        (entry["url"], track_display_label(entry), entry.get("key") or song_key(entry["artist"], entry["title"]),
+         entry["duration_seconds"])
+        for entry in merge(query, songs, videos, float("inf"), SEARCH_RESULT_LIMIT)
+    ]
+
+
 def track_display_label(info: dict) -> str:
     label = str(info.get("title") or info.get("track") or info.get("id") or "YouTube")
     artists = info.get("artists")
@@ -4029,8 +4059,7 @@ async def findout_command_impl(update: Update, context: ContextTypes.DEFAULT_TYP
         pass
     search_failed = False
     try:
-        results = await asyncio.to_thread(search_youtube, search_text)
-        results = results[:SEARCH_RESULT_LIMIT]
+        results = await search_music(search_text)
     except (DownloadError, ValueError, OSError) as exc:
         LOG.warning("Could not search YouTube: %s", exc)
         results, search_failed = [], True

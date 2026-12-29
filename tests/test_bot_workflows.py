@@ -132,6 +132,9 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
             bot, "history_connection", side_effect=lambda db_path=None: original(self.db)
         )
         self.connection_patch.start()
+        songs_patch = patch.object(bot, "search_songs", new=AsyncMock(return_value=[]))  # No network in tests.
+        self.search_songs = songs_patch.start()
+        self.addCleanup(songs_patch.stop)
         self.fake_bot = FakeBot()
         self.context = SimpleNamespace(
             bot=self.fake_bot, application=FakeApplication(), user_data={}
@@ -773,6 +776,39 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
             await bot.deliver_media(FakeQuery(), self.context, [url], "mp3", 7, 88, job_id="0123456789ab")
         self.assertEqual(len(self.fake_bot.sent), 1)
         self.assertEqual(self.fake_bot.deleted, [88, 99])
+
+    async def test_search_merges_music_with_videos_and_survives_one_source(self):
+        def link(number):
+            return f"https://www.youtube.com/watch?v=video{number:06d}"
+
+        song = {"url": link(1), "title": "Song", "artist": "Artist", "duration_seconds": 200}
+        clip = (link(2), "Artist - Song (Official Video)", bot.song_key("Artist", "Song"), 240)
+        live = (link(3), "Artist - Song Live Set", bot.song_key("Artist", "Song Live Set"), 7200)
+        self.search_songs.return_value = [song]
+        with patch.object(bot, "search_youtube", return_value=[clip, live]):
+            self.assertEqual(await bot.search_music("Artist Song"), [
+                (link(1), "Artist - Song", bot.song_key("Artist", "Song"), 200), live])
+            self.search_songs.side_effect = TimeoutError
+            self.assertEqual(await bot.search_music("Artist Song"), [clip, live])
+        with patch.object(bot, "search_youtube", side_effect=bot.DownloadError("offline")):
+            with self.assertRaises(bot.DownloadError):
+                await bot.search_music("Artist Song")
+            self.search_songs.side_effect = None
+            self.assertEqual([entry[0] for entry in await bot.search_music("Artist Song")], [link(1)])
+
+    async def test_search_puts_covers_and_remixes_below_the_original(self):
+        def song(number, artist, title):
+            return {"url": f"https://www.youtube.com/watch?v=video{number:06d}", "title": title, "artist": artist,
+                    "duration_seconds": 200}
+
+        self.search_songs.return_value = [
+            song(1, "Artist", "Song (Someone Remix)"), song(2, "Party Karaoke", "Song (Made Popular By Artist)"),
+            song(3, "Band", "Song (made popular by Artist) [backing version]"),
+        ]
+        original = ("https://www.youtube.com/watch?v=video000004", "Artist - Song", bot.song_key("Artist", "Song"), 200)
+        with patch.object(bot, "search_youtube", return_value=[original]):
+            self.assertEqual((await bot.search_music("Artist Song"))[0], original)
+            self.assertIn("Remix", (await bot.search_music("Artist Song remix"))[0][1])
 
     async def test_summary_explains_why_songs_failed(self):
         errors = [
