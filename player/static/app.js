@@ -431,7 +431,8 @@ function playTrack(track, fromQueue = false, onBlocked = null, startPosition = 0
   state.detachAudio = () => listeners.forEach(([event, listener]) => audio.removeEventListener(event, listener));
   listen('playing', () => {
     if (audio.paused || audio.ended || audio.readyState < 3) return;
-    if (!state.hasPlayedCurrent) warmNextTrack();
+    // iOS may ignore controls set before any audio plays and show its 10 second skips, so set them again.
+    if (!state.hasPlayedCurrent) { warmNextTrack(); bindSystemMediaControls(); }
     state.autoSkips = 0; state.allowAutoAdvance = true; state.hasPlayedCurrent = true; state.trackErrors.delete(track.id); recordResume(true, false, true);
     for (const job of state.addJobs.values()) if (job.trackId === track.id) job.blocked = false;
     reporter.playing(audio.currentTime, audio.playbackRate);
@@ -700,6 +701,7 @@ function bindSystemMediaControls() {
       state.audio.currentTime = Math.max(0, Math.min(state.audio.duration, details.seekTime));
     },
   };
+  for (const name of ['seekbackward', 'seekforward', 'nexttrack', 'previoustrack']) { try { session.setActionHandler(name, null); } catch {} }
   for (const [name, handler] of Object.entries(handlers)) { try { session.setActionHandler(name, handler); } catch {} }
 }
 

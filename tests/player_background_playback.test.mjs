@@ -120,6 +120,15 @@ test('unsupported system controls are optional and per-action errors do not prev
   f.context.bindSystemMediaControls(); assert.equal(typeof f.media.handlers.play, 'function'); assert.equal(typeof f.media.handlers.seekto, 'function');
 });
 
+test('song buttons are set again once per song when audio starts, with skip buttons switched off', () => {
+  const f = fixture(), calls = []; f.media.setActionHandler = function (name, fn) { calls.push([name, fn]); this.handlers[name] = fn; };
+  const nextSet = () => calls.filter(([name, fn]) => name === 'nexttrack' && fn).length;
+  f.context.bindSystemMediaControls(); assert.equal(nextSet(), 1);
+  f.context.playTrack(f.tracks[0]); f.state.audio.emit('playing'); f.state.audio.emit('playing'); assert.equal(nextSet(), 2);
+  assert.equal(f.media.handlers.seekforward, null); assert.equal(f.media.handlers.seekbackward, null);
+  f.media.handlers.nexttrack(); assert.equal(f.state.current.id, 'b'); f.state.audio.emit('playing'); assert.equal(nextSet(), 3);
+});
+
 test('playing warms the next song once and broken songs are skipped only in unattended playback', () => {
   const f = fixture({ queue: [] }); f.context.playTrack(f.tracks[0]); const audio = f.state.audio;
   audio.emit('playing'); audio.emit('playing'); assert.deepEqual(f.requests, [['/api/media/c', 'HEAD']]);
