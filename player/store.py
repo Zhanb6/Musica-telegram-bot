@@ -12,6 +12,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 from bot import history_connection, library_groups, primary_artist
+from player.titles import clean_tracks
 
 
 SESSION_SECONDS = 12 * 3600
@@ -140,6 +141,7 @@ class Store:
                    "performer": track["artist"], "audio_file_id": track["audio_file_id"]}
                 for artist, tracks in library_groups(user_id, self.path)
                 for track in tracks if track["audio_file_id"]]
+        clean_tracks(result)
         with closing(self.connect()) as db:
             rows = db.execute("SELECT video_id,song_key,favorite,sent_at FROM sent_tracks WHERE chat_id=?", (user_id,)).fetchall()
             hidden_ids = {row[0] for row in db.execute("SELECT track_id FROM player_hidden_tracks WHERE user_id=? AND hidden=1", (user_id,))}
@@ -564,8 +566,10 @@ class Store:
         ).isoformat()
         with closing(self.connect()) as db:
             rows = db.execute("SELECT * FROM player_daily WHERE user_id=? AND day>=? ORDER BY updated", (user_id, start)).fetchall()
+        names = {track["id"]: track for track in self.tracks(user_id)}
         tracks, artists = {}, {}
         for row in rows:
+            row = {**dict(row), **{key: names[row["track_id"]][key] for key in ("title", "artist") if row["track_id"] in names}}
             track = tracks.setdefault(row["track_id"], {"id": row["track_id"], "seconds": 0})
             track.update(title=row["title"], artist=row["artist"])
             track["seconds"] += row["seconds"]
