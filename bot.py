@@ -24,7 +24,7 @@ from dotenv import load_dotenv
 from mutagen import File as AudioFile, MutagenError
 from mutagen.id3 import APIC, ID3, ID3NoHeaderError, TIT2, TPE1
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, MenuButtonCommands, MenuButtonWebApp, ReplyKeyboardMarkup, Update, WebAppInfo
-from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
+from telegram.error import BadRequest, Forbidden, NetworkError, RetryAfter, TelegramError
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 from telethon import TelegramClient, events, types
 from telethon.errors import RPCError
@@ -678,6 +678,10 @@ def history_connection(db_path: Path = HISTORY_DB) -> sqlite3.Connection:
         "artist TEXT, title TEXT, "
         "PRIMARY KEY (chat_id, source_message_id))"
     )
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS song_message_deletions ("
+        "chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, PRIMARY KEY (chat_id, message_id))"
+    )
     if missing_columns(connection):
         # The bot and the player start together: recheck under the write lock.
         with connection:
@@ -1113,8 +1117,54 @@ async def backfill_favorite_topic(app: Application) -> None:
         await asyncio.sleep(0.3)
 
 
+async def delete_song_message(app: Application, chat_id: int, message_id: int) -> bool:
+    """Return False when Telegram refuses for good; temporary failures are raised."""
+    client = app.bot_data.get("reaction_client")
+    if client is not None:
+        try:
+            # Telegram skips a message it will not delete without an error, only the counter shows it.
+            if sum(part.pts_count for part in await client.delete_messages(chat_id, [message_id], revoke=True)):
+                return True
+        except (RPCError, OSError, ValueError) as exc:
+            LOG.warning("MTProto removal of song message %s failed: %s", message_id, exc)
+    try:
+        await app.bot.delete_message(chat_id=chat_id, message_id=message_id)
+    except (BadRequest, Forbidden) as exc:
+        LOG.info("Song message %s was not deleted: %s", message_id, exc)
+        return "not found" in str(exc).casefold()
+    return True
+
+
+async def delete_song_messages(app: Application) -> None:
+    """Remove the messages of songs deleted in the player together with their chat copy."""
+    with closing(history_connection()) as connection:
+        rows = connection.execute("SELECT chat_id,message_id FROM song_message_deletions ORDER BY chat_id,message_id").fetchall()
+    refused = {}
+    try:
+        for chat_id, message_id in rows:
+            if not await delete_song_message(app, chat_id, message_id):
+                refused[chat_id] = refused.get(chat_id, 0) + 1
+            with closing(history_connection()) as connection, connection:
+                connection.execute("DELETE FROM song_message_deletions WHERE chat_id=? AND message_id=?", (chat_id, message_id))
+            await asyncio.sleep(0.05)
+    finally:
+        for chat_id, count in refused.items():
+            try:
+                await app.bot.send_message(
+                    chat_id=chat_id, disable_notification=True,
+                    text=f"Telegram не дал удалить из чата старые сообщения с песнями: {count}. "
+                         "Из плеера песни удалены. Сообщения можно убрать вручную.",
+                )
+            except TelegramError as exc:
+                LOG.warning("Could not report undeleted song messages in chat %s: %s", chat_id, exc)
+
+
 async def reconcile_favorite_topic(app: Application) -> None:
     while True:
+        try:
+            await delete_song_messages(app)
+        except (sqlite3.Error, OSError, TelegramError) as exc:
+            LOG.warning("Could not delete song messages, will retry: %s", exc)
         try:
             await backfill_favorite_topic(app)
         except (sqlite3.Error, OSError, TelegramError) as exc:

@@ -1,5 +1,5 @@
 // Reorder only from the dedicated handle; ordinary song rows retain scrolling.
-export function bindQueueDrag(handle, { index, isCurrent, getTargets, onMove }) {
+export function bindQueueDrag(handle, { index, isCurrent, getTargets, onMove, bottomInset = () => 0 }) {
   const document = handle.ownerDocument;
   const window = document.defaultView;
   let gesture = null;
@@ -68,7 +68,7 @@ export function bindQueueDrag(handle, { index, isCurrent, getTargets, onMove }) 
       }
       element = element.parentElement;
     }
-    return null;
+    return document.scrollingElement ?? null;
   };
   const tick = () => {
     frame = null;
@@ -76,7 +76,8 @@ export function bindQueueDrag(handle, { index, isCurrent, getTargets, onMove }) 
     if (!gesture.active) return;
     const scroller = gesture.scroller;
     if (scroller?.isConnected !== false && scroller) {
-      const rect = scroller.getBoundingClientRect();
+      // The page itself scrolls under the fixed bars.
+      const rect = scroller === document.scrollingElement ? { top: 0, bottom: window.innerHeight - bottomInset() } : scroller.getBoundingClientRect();
       const edge = Math.min(48, (rect.bottom - rect.top) / 4);
       const delta = gesture.y < rect.top + edge ? -Math.min(10, (rect.top + edge - gesture.y) / 4)
         : gesture.y > rect.bottom - edge ? Math.min(10, (gesture.y - rect.bottom + edge) / 4) : 0;

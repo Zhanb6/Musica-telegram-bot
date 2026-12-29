@@ -15,6 +15,8 @@ TAILS = (
     re.compile(r"\s+(?:full\s*)?hd\s*(?:720|1080)?p?$", re.IGNORECASE),
     re.compile(r"(?:/(?:текст|мәтін|lyrics?|караоке))+$", re.IGNORECASE),
 )
+# "9. Jah Khalib": a position on an album saved as a part of the name.
+POSITION = re.compile(r"^\d{1,2}\.\s+")
 DASH = re.compile(r"\s+[-–—]\s+")
 # Channels that publish other people's songs.
 CHANNEL = re.compile(r"песни с текст\w*|lyrics?", re.IGNORECASE)
@@ -62,7 +64,10 @@ def clean_tracks(tracks):
     groups = {name_key(track["artist"]): track["artist"] for track in tracks}
     for track in tracks:
         before = track["performer"]
-        track["performer"], track["title"] = display_name(before, track["title"], known)
+        performer = POSITION.sub("", before)
+        if name_key(performer) not in known:
+            performer = before
+        track["performer"], track["title"] = display_name(performer, track["title"], known)
         key = name_key(track["performer"])
         if key != name_key(before):
             track["artist"] = groups.get(key) or primary_artist(track["performer"])

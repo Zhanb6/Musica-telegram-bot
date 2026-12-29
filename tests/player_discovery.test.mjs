@@ -90,3 +90,11 @@ test('several songs are split by semicolons and lines, a single link stays whole
   const link = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&amp;t=1';
   assert.deepEqual(extras.searchQueries(link), [link]);
 });
+
+test('clearing recent searches removes only the current owner list and survives blocked storage', async () => {
+  const { clearSearches, readSearchRecents, rememberSearch } = await import('../player/static/discovery.mjs');
+  const values = new Map(), storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  rememberSearch(storage, '1', 'first'); rememberSearch(storage, '2', 'second');
+  assert.deepEqual(clearSearches(storage, '1'), []); assert.deepEqual(readSearchRecents(storage, '1'), []); assert.deepEqual(readSearchRecents(storage, '2'), ['second']);
+  assert.deepEqual(clearSearches({ removeItem() { throw new Error('blocked'); } }, '1'), []); assert.deepEqual(clearSearches(null, '1'), []);
+});

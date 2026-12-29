@@ -54,6 +54,14 @@ KEPT = [
 
 
 class TitleTests(unittest.TestCase):
+    def test_album_position_leaves_the_performer_only_for_a_known_artist(self):
+        def names(*performers):
+            tracks = [{"performer": name, "artist": name, "title": f"Song {index}"} for index, name in enumerate(performers)]
+            clean_tracks(tracks)
+            return [(track["performer"], track["artist"]) for track in tracks]
+        self.assertEqual(names("9. Jah Khalib", "Jah Khalib"), [("Jah Khalib", "Jah Khalib")] * 2)
+        self.assertEqual(names("9. Jah Khalib", "21 Savage"), [("9. Jah Khalib", "9. Jah Khalib"), ("21 Savage", "21 Savage")])
+
     def test_reviewed_names(self):
         cases = CHANGED + [(artist, title, artist, new) for artist, title, new in CLEANED]
         for artist, title, performer, new in cases + [(*pair, *pair) for pair in KEPT]:

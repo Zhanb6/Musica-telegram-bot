@@ -60,6 +60,11 @@ export function readSearchRecents(storage, userId) {
   try { return recentSearches(JSON.parse(storage?.getItem(`musica.search.v1.${userId}`))); } catch { return []; }
 }
 
+export function clearSearches(storage, userId) {
+  try { storage?.removeItem(`musica.search.v1.${userId}`); } catch {}
+  return [];
+}
+
 export function rememberSearch(storage, userId, query, previous = []) {
   const next = recentSearches([query, ...previous.filter(item => typeof item !== 'string' || item.trim().toLocaleLowerCase('ru') !== query.trim().toLocaleLowerCase('ru'))]);
   if (/^\d+$/.test(String(userId))) { try { storage?.setItem(`musica.search.v1.${userId}`, JSON.stringify(next)); } catch {} }

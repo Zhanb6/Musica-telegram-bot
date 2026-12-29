@@ -951,6 +951,35 @@ class BotWorkflowTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*self.context.application.tasks)
         self.assertEqual(len(self.fake_bot.sent), 1)
 
+    async def test_song_messages_are_deleted_refusals_reported_and_outages_retried(self):
+        app = self.context.application
+        def queue(*messages):
+            with closing(bot.history_connection()) as connection, connection:
+                connection.executemany("INSERT INTO song_message_deletions VALUES (7,?)", [(message,) for message in messages])
+        def left():
+            with closing(bot.history_connection()) as connection:
+                return [row[0] for row in connection.execute("SELECT message_id FROM song_message_deletions ORDER BY message_id")]
+        client = SimpleNamespace(delete_messages=AsyncMock(side_effect=lambda chat, ids, revoke: [SimpleNamespace(pts_count=int(ids == [1]))]))
+        app.bot_data["reaction_client"] = client
+        errors = {2: bot.BadRequest("Message to delete not found"), 3: bot.BadRequest("Message can't be deleted for everyone")}
+        def refuse(chat_id, message_id):
+            raise errors[message_id]
+        self.fake_bot.delete_message = AsyncMock(side_effect=refuse)
+        self.fake_bot.send_message = AsyncMock()
+        queue(1, 2, 3)
+        await bot.delete_song_messages(app)
+        self.assertEqual(left(), [])
+        self.assertEqual(self.fake_bot.delete_message.await_count, 2)
+        self.fake_bot.send_message.assert_awaited_once()
+        self.assertIn(": 1.", self.fake_bot.send_message.await_args.kwargs["text"])
+        app.bot_data.pop("reaction_client")
+        self.fake_bot.delete_message = AsyncMock(side_effect=[None, bot.NetworkError("offline")])
+        queue(4, 5)
+        with self.assertRaises(bot.NetworkError):
+            await bot.delete_song_messages(app)
+        self.assertEqual(left(), [5])
+        self.fake_bot.send_message.assert_awaited_once()
+
     async def test_copied_favorites_are_not_checked_again(self):
         bot.record_sent_track(7, "https://www.youtube.com/watch?v=video000001", "A", "Song", self.db,
                               file_id="saved", message_id=123)

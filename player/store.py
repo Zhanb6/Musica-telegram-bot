@@ -206,12 +206,17 @@ class Store:
                        (user_id, track_id, int(hidden)))
         return {"track_id": track_id, "hidden": hidden}
 
-    def delete_track(self, user_id: int, track_id: str):
-        """Forget a song with its repeated copies. The MP3 message in Telegram stays."""
-        if not isinstance(track_id, str):
+    def delete_tracks(self, user_id: int, track_ids: list, from_chat: bool = False):
+        """Forget songs with their repeated copies. The bot removes the MP3 messages only when asked."""
+        if (not isinstance(track_ids, list) or not 0 < len(track_ids) <= 2000
+                or any(not isinstance(track, str) for track in track_ids) or not isinstance(from_chat, bool)):
             raise PlayerError(400, "invalid_track", "Выберите песню.")
-        shown = self.track(user_id, track_id).get("duplicate_of") or track_id
-        ids = {track["id"] for track in self.tracks(user_id) if shown in (track["id"], track.get("duplicate_of"))}
+        tracks = self.tracks(user_id)
+        shown = {track["id"]: track.get("duplicate_of") or track["id"] for track in tracks}
+        if any(track not in shown for track in track_ids):
+            raise PlayerError(404, "not_found", "Эта песня не найдена в вашей MP3-библиотеке.")
+        wanted = {shown[track] for track in track_ids}
+        ids = {track for track, copy in shown.items() if copy in wanted}
         def identity(row):
             artist, _, title = (row["song_key"] or "").partition("|")
             return song_key(row["artist"] or artist, row["title"] or title) or row["song_key"] or row["video_id"]
@@ -222,6 +227,7 @@ class Store:
             # The library shows one copy of a song; the others would come back in its place.
             keys = {identity(row) for row in rows if row["video_id"] in ids}
             rows = [row for row in rows if identity(row) in keys]
+            messages = 0
             for row in rows:
                 db.execute("UPDATE favorite_copies SET pending_delete=1,desired_favorite=0 WHERE chat_id=? AND source_message_id=?",
                            (user_id, row["message_id"]))
@@ -229,11 +235,15 @@ class Store:
                     db.execute("UPDATE sent_tracks SET audio_file_id=NULL,favorite=0 WHERE chat_id=? AND video_id=?", (user_id, row["video_id"]))
                 else:
                     db.execute("DELETE FROM sent_tracks WHERE chat_id=? AND video_id=?", (user_id, row["video_id"]))
+                    if from_chat and row["message_id"] and not db.execute(
+                            "SELECT 1 FROM sent_tracks WHERE chat_id=? AND message_id=?", (user_id, row["message_id"])).fetchone():
+                        messages += db.execute("INSERT OR IGNORE INTO song_message_deletions(chat_id,message_id) VALUES(?,?)",
+                                               (user_id, row["message_id"])).rowcount
                 db.execute("DELETE FROM player_hidden_tracks WHERE user_id=? AND track_id=?", (user_id, row["video_id"]))
                 db.execute("DELETE FROM player_resume WHERE user_id=? AND track_id=?", (user_id, row["video_id"]))
                 db.execute("DELETE FROM player_playlist_items WHERE track_id=? AND playlist_id IN "
                            "(SELECT id FROM player_playlists WHERE user_id=?)", (row["video_id"], user_id))
-        return {"deleted": [row["video_id"] for row in rows]}
+        return {"deleted": [row["video_id"] for row in rows], "chat_messages": messages}
 
     def artist_topics(self, user_id: int, artists: set[str]):
         """Join owned library group names to saved topic keys, including legacy aliases."""

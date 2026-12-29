@@ -42,7 +42,7 @@ function appContext(state, top = null) {
   const scrolls = [];
   const context = vm.createContext({ state, $, telegram: null, compactSearchRestore: null,
     topSheet: () => top, closeSheet: () => { top = null; }, pageScrollPosition: () => ({ x: 0, y: 400 }), scrollPageTo: position => scrolls.push(position.top),
-    document: { querySelectorAll: () => [], createDocumentFragment: () => ({ append() {} }) }, textElement() {}, renderLibrary() {}, renderPlaylists() {}, loadStats() {},
+    document: { querySelectorAll: () => [], createDocumentFragment: () => ({ append() {} }) }, textElement() {}, renderLibrary() {}, renderPlaylists() {}, renderDiscover() {}, loadStats() {},
   });
   vm.runInContext(navigation + back, context);
   return { context, nodes, $, scrolls };
@@ -73,9 +73,10 @@ test('100 sibling tab switches create no Back chain, including previously select
 
 test('Hidden is a child collection whose Back restores ordinary filters without touching music', () => {
   const audio = { paused: false }, preferences = { queue: ['pending'] };
-  const state = { tab: 'library', onlyHidden: true, selectedArtist: null, selectedPlaylist: null, hiddenReturnFilters: { search: 'Saved query', artist: 'Artist', favorites: true }, audio, preferences };
+  const state = { tab: 'library', onlyHidden: true, selectedArtist: null, selectedPlaylist: null, hiddenReturnFilters: { search: 'Saved query', artist: 'Artist', favorites: true, week: true }, audio, preferences };
   const { context, $, scrolls } = appContext(state);
-  assert.equal(context.canGoBack(), true); context.goBack();
+  context.setWeekFilter = enabled => { state.onlyWeek = enabled; };
+  assert.equal(context.canGoBack(), true); context.goBack(); assert.equal(state.onlyWeek, true);
   assert.equal(state.onlyHidden, false); assert.equal($('search').value, 'Saved query'); assert.equal($('artist-filter').value, 'Artist');
   assert.equal(state.onlyFavorites, true); assert.equal(context.canGoBack(), false); assert.equal(scrolls.at(-1), 0);
   assert.equal(state.audio, audio); assert.equal(state.preferences, preferences);
