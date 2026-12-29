@@ -167,11 +167,11 @@ test('upcoming transition sequence agrees with actual nextPlayback across cursor
   }
 });
 
-test('large contexts keep stable order and the selected anchor beyond the first500; legacy explicit queue is never truncated', () => {
-  const library = Array.from({ length: 1000 }, (_, i) => ({ id: `track-${i}` })); const ids = library.map(t => t.id);
-  for (const anchor of [0, 501, 999]) {
-    const value = validatePreferences({ context: ids, contextTrack: ids[anchor], queue: Array(501).fill(ids[0]) }, library);
-    assert.equal(value.context.length, 500); assert.ok(value.context.includes(ids[anchor])); assert.equal(value.contextTrack, ids[anchor]);
-    const first = ids.indexOf(value.context[0]); assert.deepEqual(value.context, ids.slice(first, first + 500)); assert.equal(value.queue.length, 501);
+test('large contexts keep stable order and the selected anchor beyond the limit; legacy explicit queue is never truncated', () => {
+  const library = Array.from({ length: 3000 }, (_, i) => ({ id: `track-${i}` })); const ids = library.map(t => t.id);
+  for (const anchor of [0, 2001, 2999]) {
+    const value = validatePreferences({ context: ids, contextTrack: ids[anchor], queue: Array(2001).fill(ids[0]) }, library);
+    assert.equal(value.context.length, 2000); assert.ok(value.context.includes(ids[anchor])); assert.equal(value.contextTrack, ids[anchor]);
+    const first = ids.indexOf(value.context[0]); assert.deepEqual(value.context, ids.slice(first, first + 2000)); assert.equal(value.queue.length, 2001);
   }
 });

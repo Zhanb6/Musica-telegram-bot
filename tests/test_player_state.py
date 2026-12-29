@@ -68,7 +68,7 @@ class PlayerStateStoreTests(unittest.TestCase):
         self.assertEqual(self.store.player_state(42)["revision"], 1)
 
     def test_invalid_preferences_never_write_and_legacy_values_are_sanitized(self):
-        variants = [preferences(queue=["video000075"]), preferences(context=["missing"]), preferences(queue=["video000071"] * 501),
+        variants = [preferences(queue=["video000075"]), preferences(context=["missing"]), preferences(queue=["video000071"] * 2001),
                     preferences(context=["video000071", "video000071"]), preferences(contextTrack="video000071"),
                     preferences(shuffle=1), preferences(repeat="forever"), preferences(sort=[]), preferences(extra="bad"), {}, [], None]
         for value in variants:

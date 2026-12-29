@@ -43,12 +43,11 @@ body.keyboard-open #bottom-nav {display:none;}
 .list-toolbar {gap:0 12px;margin:8px 0 4px;}
 .library-search {display:flex;gap:8px;}
 .library-search .search-field {flex:1;min-width:0;}
-.sort-order .icon {width:20px;height:20px;}
-.sort-order select {appearance:none;-webkit-appearance:none;min-width:0;max-width:100%;margin:0;position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px;cursor:pointer;}
-.sort-order:focus-within {outline:2px solid var(--accent);}
+.sort-order .icon,.artist-filter .icon {width:20px;height:20px;}
+.sort-order select,.library-options .artist-filter select {appearance:none;-webkit-appearance:none;min-width:0;max-width:100%;margin:0;position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px;cursor:pointer;}
+.sort-order:focus-within,.artist-filter:focus-within {outline:2px solid var(--accent);}
+.library-options .artist-filter {overflow:hidden;position:relative;display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;border-radius:10px;background:var(--surface-raised);color:var(--muted);}
 .sort-order {overflow:hidden;position:relative;display:grid;place-items:center;flex:0 0 48px;height:48px;border-radius:10px;background:var(--surface-raised);color:var(--muted);}
-.library-options .artist-filter {flex:0 0 auto;max-width:none;}
-.library-options .artist-filter select {appearance:none;-webkit-appearance:none;width:auto;min-height:44px;max-width:180px;padding:8px 32px 8px 12px;border:0;border-radius:10px;background:var(--surface-raised) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23aaa398' stroke-width='1.5'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E") no-repeat right 10px center;color:var(--text);font-size:16px;text-overflow:ellipsis;}
 .track-list {gap:0;}
 .library-options + .artist-browser,.artist-browser + .track-list {margin-top:12px;}
 .track-row {display:grid;grid-template-columns:minmax(0,1fr) 44px;gap:0;padding:0;border-bottom:0;align-items:stretch;}
@@ -316,7 +315,11 @@ body.keyboard-open #bottom-nav {display:none;}
 .reel-teeth {fill:none;stroke:var(--bg);stroke-width:2;stroke-linecap:round;}
 .section-heading .chip {flex-shrink:0;white-space:nowrap;}
 @media(max-width:355px) {.heading-actions .chip .icon {display:none;}.discover-form {gap:8px;}.discover-form .search-field {min-width:0;}.discover-form .primary-button {padding:12px;}}
-.sort-order:has(option:checked:not([value="recent"])) {color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);}
+.sort-order:has(option:checked:not([value="recent"])),.library-options .artist-filter:has(option:checked:not([value=""])) {color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);}
 .topic-link {gap:4px;}
 .topic-link .icon {width:16px;height:16px;}
 .details-body .queue-repeat {font-size:13px;line-height:20px;margin:8px 0;}
+@media(max-width:380px) {.library-options {gap:6px;}.library-options .chip {padding-inline:8px;}}
+.artist-link {display:block;max-width:100%;padding:12px 12px 12px 0;border:0;background:none;text-align:left;overflow-wrap:anywhere;}
+.artist-link::after {content:"\203a";margin-left:6px;}
+.full-metadata #detail-artist {max-height:none;margin:-12px 0;}

@@ -1,3 +1,5 @@
+import { PREFERENCE_LIMIT } from './preferences.mjs';
+
 const copy = value => JSON.parse(JSON.stringify(value));
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 const fingerprint = value => JSON.stringify(canonical(value));
@@ -74,8 +76,8 @@ export class PreferenceSync {
     if (this.disposed || this.conflict || !this.dirty) return false;
     if (this.sending) return this.sending;
     if (this.revision === null) { await this.refresh({ force: true }); if (this.revision === null || this.conflict || !this.dirty || this.disposed) return false; }
-    if (this.pending.queue?.length > 500 || this.pending.context?.length > 500) {
-      this.onStatus('invalid', new Error('В очереди больше 500 песен. Убери лишние записи, чтобы синхронизировать её.')); return false;
+    if (this.pending.queue?.length > PREFERENCE_LIMIT || this.pending.context?.length > PREFERENCE_LIMIT) {
+      this.onStatus('invalid', new Error(`В очереди больше ${PREFERENCE_LIMIT} песен. Убери лишние записи, чтобы синхронизировать её.`)); return false;
     }
     const version = this.version, preferences = copy(this.pending), revision = this.revision;
     this.onStatus('saving');

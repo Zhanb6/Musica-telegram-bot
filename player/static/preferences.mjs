@@ -1,5 +1,5 @@
 // Explicit requests and the automatic library/playlist context are separate.
-export const PREFERENCE_LIMIT = 500;
+export const PREFERENCE_LIMIT = 2000;
 export function validatePreferences(value, tracks) {
   const valid = new Set(tracks.filter(track => track.supported !== false).map(track => track.id));
   const identities = list => (Array.isArray(list) ? list : []).filter(id => typeof id === 'string' && valid.has(id));

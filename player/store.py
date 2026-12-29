@@ -15,6 +15,7 @@ from bot import history_connection, library_groups, primary_artist
 
 
 SESSION_SECONDS = 12 * 3600
+PREFERENCE_LIMIT = 2000  # The same as in static/preferences.mjs.
 LYRICS_RETRY_SECONDS = 7 * 86400  # A song without lyrics may get them later.
 # Kazakhstan has one fixed offset; listening days follow it.
 LOCAL_TZ = timezone(timedelta(hours=5))
@@ -443,7 +444,7 @@ class Store:
                 raise PlayerError(400, "invalid_preferences", "Передайте все настройки плеера без дополнительных полей.")
             for key in ("queue", "context"):
                 ids = value[key]
-                if not isinstance(ids, list) or len(ids) > 500 or any(not isinstance(identity, str) or identity not in valid for identity in ids):
+                if not isinstance(ids, list) or len(ids) > PREFERENCE_LIMIT or any(not isinstance(identity, str) or identity not in valid for identity in ids):
                     raise PlayerError(400, "invalid_preferences", "Подборка содержит недоступные песни или слишком много записей.")
             if (len(set(value["context"])) != len(value["context"]) or type(value["shuffle"]) is not bool
                     or value["repeat"] not in ("off", "all", "one") or value["sort"] not in ("recent", "title", "artist")
@@ -451,7 +452,7 @@ class Store:
                 raise PlayerError(400, "invalid_preferences", "Некорректные настройки плеера.")
         for key in ("queue", "context"):
             ids = value.get(key)
-            defaults[key] = [identity for identity in (ids[:500] if isinstance(ids, list) else []) if isinstance(identity, str) and identity in valid]
+            defaults[key] = [identity for identity in (ids[:PREFERENCE_LIMIT] if isinstance(ids, list) else []) if isinstance(identity, str) and identity in valid]
         defaults["context"] = list(dict.fromkeys(defaults["context"]))
         anchor = value.get("contextTrack")
         defaults["contextTrack"] = anchor if isinstance(anchor, str) and anchor in defaults["context"] else None

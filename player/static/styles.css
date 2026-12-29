@@ -1024,7 +1024,6 @@ button:enabled:active,a.chip:active,.topic-link:active {transform:scale(.97);}
 .view {animation:view-in 160ms var(--ease);}
 .track-details[open] {animation:dialog-in 160ms var(--ease);}
 .track-details:focus {outline:none;}
-#refresh-stats {flex-shrink:0;}
 @keyframes view-in {from {opacity:.7;}to {opacity:1;}}
 @keyframes dialog-in {from {opacity:0;transform:translateY(8px);}to {opacity:1;transform:translateY(0);}}
 @media(prefers-reduced-motion:reduce) {button,a.chip,.topic-link {transition:none;}.view,.track-details[open] {animation:none;}}
@@ -1032,7 +1031,6 @@ button:enabled:active,a.chip:active,.topic-link:active {transform:scale(.97);}
 
 #stats-view .section-heading {flex-wrap:wrap;}
 #stats-view .section-heading>div {min-width:0;}
-#refresh-stats {margin-left:auto;}
 .artist-browser,.artist-detail {animation:view-in 160ms var(--ease);}
 
 .preview-art {border:0;padding:0;cursor:pointer;}

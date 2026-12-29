@@ -39,7 +39,7 @@ test('A late file picker from a closed recognition child cannot start a privacy-
 
 test('Native browser timers are invoked without a coordinator/recorder receiver', async () => {
   for (const [file, className, operation] of [['sync.mjs', 'PreferenceSync', 'value.defer(); value.dispose();'], ['recognition.mjs', 'RecognitionRecorder', 'value.cancel();']]) {
-    const module = (await readFile(new URL(`../player/static/${file}`, import.meta.url), 'utf8')).replace(`export class ${className}`, `class ${className}`);
+    const module = (await readFile(new URL(`../player/static/${file}`, import.meta.url), 'utf8')).replace(/^import .*$/gm, '').replace(`export class ${className}`, `class ${className}`);
     let calls = 0;
     const timer = function () { assert.notEqual(this?.constructor?.name, className); calls++; return 1; };
     const context = vm.createContext({ setTimeout: timer, clearTimeout: timer });
@@ -83,7 +83,7 @@ test('queue capacity rejects request501 without dropping existing requests; lega
   vm.runInContext(section('function setContext(', '\nfunction renderPreferences('), context);
   const original = state.preferences.queue; context.setManualQueue([...original, 'song-1']); assert.equal(state.preferences.queue, original); assert.equal(saves, 0); assert.match(notices.at(-1), /500/);
   state.preferences.queue = Array(502).fill('song-0'); context.setManualQueue(Array(501).fill('song-0')); assert.equal(state.preferences.queue.length, 501); context.setManualQueue(Array(500).fill('song-0')); assert.equal(state.preferences.queue.length, 500);
-  context.setContext(tracks.map(t => t.id), false, 'song-600'); assert.equal(state.preferences.context.length, 500); assert.equal(state.preferences.contextTrack, 'song-600'); assert.ok(state.preferences.context.includes('song-600')); assert.equal(notices.length, 1);
+  context.setContext(tracks.map(t => t.id), false, 'song-600'); assert.equal(state.preferences.context.length, 601); assert.equal(state.preferences.contextTrack, 'song-600'); assert.ok(state.preferences.context.includes('song-600')); assert.equal(notices.length, 1);
 });
 
 test('turning shuffle off restores the original order, also after reopening', () => {
@@ -102,15 +102,15 @@ test('turning shuffle off restores the original order, also after reopening', ()
   for (const other of [[], ['c', 'a']]) { state.preferences = { ...state.preferences, shuffle: true, context: other, contextTrack: null }; context.toggleShuffle(); assert.deepEqual(order(), [...other].sort()); context.setContext(ids); }
 });
 
-test('shuffle off with more than500 songs restores the collection but never adds songs from another one', () => {
-  const ids = Array.from({ length: 1000 }, (_, i) => `s${i}`);
+test('shuffle off with more songs than the limit restores the collection but never adds songs from another one', () => {
+  const ids = Array.from({ length: 4000 }, (_, i) => `s${i}`);
   const state = { userId: '7', tracks: ids.map(id => ({ id })), preferences: { queue: [], context: [], contextTrack: null, shuffle: true, repeat: 'off', sort: 'recent' } };
-  const context = vm.createContext({ state, PREFERENCE_LIMIT: 500, validatePreferences, shuffledQueue: (queue, current) => [current, ...queue.filter(id => id !== current).reverse()], notice() {}, savePreferences() {}, refreshQueueView() {}, renderPreferences() {}, localStorage: { getItem() { throw new Error('off'); }, setItem() { throw new Error('off'); } } });
+  const context = vm.createContext({ state, PREFERENCE_LIMIT: 2000, validatePreferences, shuffledQueue: (queue, current) => [current, ...queue.filter(id => id !== current).reverse()], notice() {}, savePreferences() {}, refreshQueueView() {}, renderPreferences() {}, localStorage: { getItem() { throw new Error('off'); }, setItem() { throw new Error('off'); } } });
   vm.runInContext(section('function setContext(', '\nfunction renderPreferences(') + section('function toggleShuffle(', "\n$('shuffle')"), context);
   const order = () => Array.from(state.preferences.context);
   context.setContext(ids, true, 's1'); assert.equal(order().includes('s2'), false);
-  state.tracks = state.tracks.filter(track => track.id !== 's999'); state.preferences = validatePreferences(state.preferences, state.tracks);
-  context.toggleShuffle(); assert.equal(order().length, 500); assert.equal(order()[order().indexOf('s1') + 1], 's2');
+  state.tracks = state.tracks.filter(track => track.id !== 's3999'); state.preferences = validatePreferences(state.preferences, state.tracks);
+  context.toggleShuffle(); assert.equal(order().length, 2000); assert.equal(order()[order().indexOf('s1') + 1], 's2');
   state.preferences.shuffle = true; context.setContext(ids, true, 's1');
   const synced = ids.filter((_, i) => i % 2 === 0); state.preferences = { ...state.preferences, context: [...synced].reverse(), contextTrack: 's0' };
   context.toggleShuffle(); assert.deepEqual(order(), synced);
@@ -151,13 +151,13 @@ test('backgrounding closes cancelled recognition; old handlers are inert and reo
   context.openRecognition(); $('recognition-record').events.click(); assert.equal(starts, 2); const file = $('recognition-file'); file.files = [{}]; file.events.change(); assert.equal(uploads, 1); assert.ok(cancellations >= 2);
 });
 
-test('actual collection and late-row playback keep 500 songs around the chosen one without a message', () => {
+test('actual collection and late-row playback keep the whole library without a message', () => {
   const tracks = Array.from({ length: 601 }, (_, i) => ({ id: `song-${i}`, title: `Song${i}`, artist: 'Artist' }));
   const nodes = new Map(); const $ = id => { if (!nodes.has(id)) nodes.set(id, { hidden: true, append() {}, setAttribute() {} }); return nodes.get(id); };
   const state = { tracks, collectionTracks: tracks, csrf: 'token', generation: 0, sessionGeneration: 1, userId: '777', musicIntent: 1, trackErrors: new Map(), addJobs: new Map(), preferences: { queue: [], context: [], contextTrack: null, shuffle: false } };
   const context = vm.createContext({ state, $, PREFERENCE_LIMIT: 500, validatePreferences, shuffledQueue: x => x, notice: message => { $('notice').hidden = false; $('notice').textContent = message; }, collectionIsCurrent: () => false, noteMusicSelection() {}, togglePlay() {}, savePreferences() {}, refreshQueueView() {}, retireAudio() {}, scopedTransport: t => t, transport: {}, PlaybackReporter: class {}, document: { createElement: () => ({ setAttribute() {}, addEventListener() {}, play: () => Promise.resolve() }) }, updateTrackDetails() {}, decorateTrackArt() {}, setPlayerStatus() {}, renderPlaybackState() {}, renderProgress() {}, measurePlayer() {} });
   vm.runInContext(section('function playCollection(', '\nfunction renderPlaybackState(') + section('function setContext(', '\nfunction renderPreferences(') + section('function playTrack(', '\nfunction togglePlay('), context);
-  context.playCollection(); assert.equal(state.preferences.context.length, 500); assert.equal($('notice').hidden, true);
+  context.playCollection(); assert.equal(state.preferences.context.length, 601); assert.equal($('notice').hidden, true);
   context.setContext(tracks.map(t => t.id), false, 'song-600'); context.playTrack(tracks[600]); assert.equal(state.current.id, 'song-600'); assert.equal(state.preferences.contextTrack, 'song-600'); assert.equal($('notice').hidden, true);
 });
 

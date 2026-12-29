@@ -109,3 +109,21 @@ test('tape reels exchange area with playback time and stay within bounds', () =>
   assert.deepEqual(at('0', '200'), [15, 8]); assert.deepEqual(at('200', '200'), [8, 15]); assert.deepEqual(at('0', '0'), [15, 8]);
   const [left, right] = at('100', '200'); assert.equal(left, right);
 });
+
+test('repeated starts of one song in a row share a history line within a day', () => {
+  const context = vm.createContext({ historyDate: value => value.slice(0, 10) });
+  vm.runInContext(source.slice(source.indexOf('function mergedHistory('), source.indexOf('\nfunction renderHistory(')), context);
+  const item = (track_id, started_at, seconds) => ({ track_id, started_at, seconds });
+  const items = [item('a', '2026-12-29T15:13', 0), item('a', '2026-12-29T15:12', 10), item('b', '2026-12-29T15:00', 5), item('a', '2026-12-29T14:00', 7), item('a', '2026-12-28T23:59', 3)];
+  assert.deepEqual(Array.from(context.mergedHistory(items), row => [row.track_id, row.started_at, row.seconds]), [['a', '2026-12-29T15:13', 10], ['b', '2026-12-29T15:00', 5], ['a', '2026-12-29T14:00', 7], ['a', '2026-12-28T23:59', 3]]);
+  assert.equal(items[0].seconds, 0);
+});
+
+test('artist in the full player opens the artist page without old filters; Back leads to the artist list', () => {
+  const state = { tab: 'library', libraryChild: 'history', selectedArtist: null, selectedPlaylist: null, onlyHidden: false, onlyFavorites: true };
+  const { context, $ } = appContext(state, {}); $('search').value = 'old'; $('artist-filter').value = 'Other';
+  context.openArtist('Artist');
+  assert.deepEqual([state.tab, state.selectedArtist, state.libraryChild, state.onlyFavorites], ['artists', 'Artist', null, false]);
+  assert.equal($('search').value + $('artist-filter').value, ''); assert.equal($('library-view').hidden, false);
+  context.goBack(); assert.deepEqual([state.tab, state.selectedArtist], ['artists', null]);
+});

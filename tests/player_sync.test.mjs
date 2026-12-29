@@ -77,8 +77,8 @@ test('permanent validation errors are distinct from offline and oversized legacy
   let writes = 0;
   const { sync, statuses } = fixture({ write: async () => { writes++; throw Object.assign(new Error('Invalid preferences'), { status: 400, code: 'invalid_preferences' }); } });
   await sync.connect(prefs()); sync.edit(prefs(['b'])); await sync.flush(); assert.equal(statuses.at(-1), 'invalid'); assert.deepEqual(sync.pending.queue, ['b']);
-  sync.edit(prefs(Array(501).fill('b'))); await sync.flush(); assert.equal(writes, 1); assert.equal(sync.pending.queue.length, 501); assert.equal(statuses.at(-1), 'invalid');
-  sync.edit(prefs(Array(500).fill('b'))); await sync.flush(); assert.equal(writes, 2);
+  sync.edit(prefs(Array(2001).fill('b'))); await sync.flush(); assert.equal(writes, 1); assert.equal(sync.pending.queue.length, 2001); assert.equal(statuses.at(-1), 'invalid');
+  sync.edit(prefs(Array(2000).fill('b'))); await sync.flush(); assert.equal(writes, 2);
 });
 
 for (const choice of ['keep-conflict', 'remote', 'local']) test(`new GET3 survives old ACK2 with explicit ${choice} decision`, async () => {

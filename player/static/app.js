@@ -204,7 +204,7 @@ function renderLibrary() {
   const artistTab = state.tab === 'artists';
   const showingArtists = artistTab && state.selectedArtist === null;
   const visibleTracks = artistTab && state.selectedArtist !== null
-    ? artistTracks.filter(track => track.artist === state.selectedArtist) : state.filtered;
+    ? state.filtered.filter(track => track.artist === state.selectedArtist) : state.filtered;
   if (!showingArtists && (!state.libraryRows || state.libraryRows.length !== visibleTracks.length || visibleTracks.some((track, index) => track !== state.libraryRows[index]))) {
     const fragment = document.createDocumentFragment();
     for (const track of visibleTracks) fragment.append(trackRow(track, visibleTracks));
@@ -255,7 +255,7 @@ function renderCollectionHeader(showingArtists) {
   $('hidden-filter').setAttribute('aria-pressed', String(state.onlyHidden));
   const title = state.onlyHidden ? 'Скрытые песни' : artist && state.selectedArtist ? state.selectedArtist : showingArtists ? favorite ? 'Любимые артисты' : 'Артисты' : favorite ? 'Любимые треки' : 'Моя музыка';
   $('library-title').textContent = title;
-  $('collection-kicker').textContent = artist && !state.onlyHidden && !favorite ? 'Темы в Telegram' : '';
+  $('collection-kicker').textContent = artist && !state.onlyHidden && !favorite && (state.selectedArtist === null || state.artistTopics.has(state.selectedArtist)) ? 'Темы в Telegram' : '';
   renderCollectionArt(favorite, artist);
   $('library-description').textContent = state.onlyHidden ? 'Их можно слушать или вернуть в библиотеку.' : '';
   const count = state.collectionTracks.length;
@@ -564,6 +564,7 @@ function updateTrackDetails() {
   $('detail-title').dataset.trackId = track.id;
   if ($('detail-title').textContent !== track.title) $('detail-title').textContent = track.title;
   if ($('detail-artist').textContent !== (track.performer || track.artist)) $('detail-artist').textContent = track.performer || track.artist;
+  $('detail-artist').setAttribute('aria-label', `Открыть артиста: ${track.artist}`);
   if (changed) { $('detail-title').scrollTop = 0; $('detail-artist').scrollTop = 0; }
   decorateTrackArt($('full-player-art'), track, true);
   $('detail-duration').textContent = preview.duration ? `Длительность · ${clock(preview.duration)}` : '';
@@ -743,8 +744,6 @@ async function loadStats(flush = true) {
   const requestId = ++state.statsRequest;
   const period = state.period;
   $('stats-loading').hidden = false;
-  $('refresh-stats').disabled = true;
-  $('refresh-stats').textContent = 'Обновляем…';
   try {
     if (flush && state.audio) {
       state.reporter?.sample(state.audio.currentTime, state.audio.playbackRate);
@@ -765,7 +764,7 @@ async function loadStats(flush = true) {
   } catch (error) {
     if (requestId === state.statsRequest && error.status !== 401) notice(error.message);
   } finally {
-    if (requestId === state.statsRequest) { $('stats-loading').hidden = true; $('refresh-stats').disabled = false; $('refresh-stats').textContent = 'Обновить'; }
+    if (requestId === state.statsRequest) $('stats-loading').hidden = true;
   }
 }
 
@@ -1083,8 +1082,7 @@ function restorePreferences() {
   let value;
   try { value = JSON.parse(localStorage.getItem(preferenceKey())); } catch {}
   state.preferences = validatePreferences(value, state.tracks);
-  if (state.preferences.queue.length > PREFERENCE_LIMIT) notice('В сохранённой очереди больше 500 песен. Записи сохранены здесь: убери лишние, чтобы синхронизировать очередь.');
-  else if (Array.isArray(value?.context) && new Set(value.context).size > PREFERENCE_LIMIT) notice('Сохранённая подборка ограничена 500 песнями, включая выбранную. Остальные можно включить из библиотеки.');
+  if (state.preferences.queue.length > PREFERENCE_LIMIT) notice(`В сохранённой очереди больше ${PREFERENCE_LIMIT} песен. Записи сохранены здесь: убери лишние, чтобы синхронизировать очередь.`);
   refreshQueueView();
 }
 
@@ -1120,7 +1118,7 @@ function originalContextOrder() {
 }
 
 function setManualQueue(ids) {
-  if (ids.length > PREFERENCE_LIMIT && ids.length >= state.preferences.queue.length) { notice('Лимит очереди — 500 песен. Убери лишние записи, чтобы добавить новую.'); return false; }
+  if (ids.length > PREFERENCE_LIMIT && ids.length >= state.preferences.queue.length) { notice(`В очереди уже ${PREFERENCE_LIMIT} песен. Убери лишние записи, чтобы добавить новую.`); return false; }
   state.queueUndo = null;
   state.preferences = validatePreferences({ ...state.preferences, queue: ids }, state.tracks);
   savePreferences();
@@ -1362,7 +1360,7 @@ function renderQueue() {
     current.append(art, songCopy(state.current)); content.append(current);
   }
   content.append(textElement('p', 'eyebrow queue-next-label', 'Далее'));
-  if (state.preferences.queue.length >= PREFERENCE_LIMIT) content.append(textElement('p', 'section-description', state.preferences.queue.length > PREFERENCE_LIMIT ? `В очереди ${state.preferences.queue.length} песен. Записи сохранены здесь. Убери лишние, чтобы осталось не больше 500 для синхронизации.` : 'Очередь заполнена: 500 песен. Убери одну, чтобы добавить новую.'));
+  if (state.preferences.queue.length >= PREFERENCE_LIMIT) content.append(textElement('p', 'section-description', state.preferences.queue.length > PREFERENCE_LIMIT ? `В очереди ${state.preferences.queue.length} песен. Записи сохранены здесь. Убери лишние, чтобы осталось не больше ${PREFERENCE_LIMIT} для синхронизации.` : `Очередь заполнена: ${PREFERENCE_LIMIT} песен. Убери одну, чтобы добавить новую.`));
   if (state.preferences.queue.length || state.preferences.context.length || (state.current && state.preferences.repeat === 'one')) content.append(actionButton('Очистить очередь', clearUpcoming, 'chip'));
   const undo = state.queueUndo;
   if (undo && undo.revision === state.queueRevision && undo.owner === state.userId && undo.generation === state.sessionGeneration) content.append(actionButton('Отменить очистку', () => restoreUpcoming(undo), 'chip'));
@@ -1438,9 +1436,20 @@ function historyDate(value) {
   return date.toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' });
 }
 
+// Starting one song several times in a row is a single line with the whole listening time.
+function mergedHistory(items) {
+  const merged = [];
+  for (const item of items) {
+    const last = merged.at(-1);
+    if (last && last.track_id === item.track_id && historyDate(last.started_at) === historyDate(item.started_at)) last.seconds = (last.seconds || 0) + (item.seconds || 0);
+    else merged.push({ ...item });
+  }
+  return merged;
+}
+
 function renderHistory() {
   const fragment = document.createDocumentFragment(); let group = null;
-  for (const item of state.history.items) {
+  for (const item of mergedHistory(state.history.items)) {
     const day = historyDate(item.started_at);
     if (day !== group) { fragment.append(textElement('h2', 'search-section-title', day)); group = day; }
     const track = state.tracks.find(track => track.id === item.track_id);
@@ -1849,6 +1858,15 @@ function backGestureIdentity() {
   return JSON.stringify([state.userId, state.sessionGeneration, state.tab, state.selectedArtist, state.selectedPlaylist, state.libraryChild, state.onlyHidden]);
 }
 
+// Artists without a Telegram topic are not in the list, but their page opens too.
+function openArtist(name) {
+  closeSheet($('track-details'), { immediate: true });
+  switchTab('artists', { root: true });
+  $('search').value = ''; $('artist-filter').value = '';
+  state.onlyFavorites = false; $('favorites-filter').setAttribute('aria-pressed', 'false');
+  state.selectedArtist = name; state.artistListScrollY = 0; renderLibrary();
+}
+
 function canGoBack() {
   return Boolean(topSheet() || (state.tab === 'artists' && state.selectedArtist !== null) || (state.tab === 'playlists' && state.selectedPlaylist !== null) || (state.tab === 'library' && (state.onlyHidden || state.libraryChild)));
 }
@@ -1988,7 +2006,6 @@ $('empty-action').addEventListener('click', () => {
   if (state.tracks.length) { $('search').value = ''; $('artist-filter').value = ''; state.onlyFavorites = false; state.selectedArtist = null; $('favorites-filter').setAttribute('aria-pressed', 'false'); renderLibrary(); }
   else switchTab('discover');
 });
-$('refresh-stats').addEventListener('click', () => loadStats());
 $('stats-to-library').addEventListener('click', () => switchTab('library', { root: true }));
 document.querySelectorAll('[data-tab]').forEach(button => button.addEventListener('click', () => { if (button.dataset.tab === 'artists') state.selectedArtist = null; switchTab(button.dataset.tab, { root: true }); }));
 document.querySelectorAll('[data-period]').forEach(button => button.addEventListener('click', () => {
@@ -2006,6 +2023,7 @@ $('show-track-details').addEventListener('click', () => {
   if (state.current) openFullPlayer(state.current, state.preferences.context.map(id => state.tracks.find(track => track.id === id)).filter(Boolean));
 });
 $('close-track-details').addEventListener('click', () => closeSheet($('track-details')));
+$('detail-artist').addEventListener('click', () => { if (state.preview) openArtist(state.preview.artist); });
 $('full-play').addEventListener('click', () => {
   noteMusicSelection();
   if (!state.preview || state.preview.supported === false) return;
