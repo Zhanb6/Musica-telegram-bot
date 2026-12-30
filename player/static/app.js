@@ -25,7 +25,7 @@ const state = {
   seeking: false, seekTarget: null, statsRequest: 0,
   lyricsOpen: false, lyricsCache: new Map(), lyricsShown: null, lyricsLine: -1, lyricsTouched: 0,
   userId: null, preferences: { queue: [], context: [], contextTrack: null, shuffle: false, repeat: 'off', sort: 'recent' },
-  libraryChild: null, history: { items: [], cursor: null, loaded: false, pending: false, request: 0, error: '' }, mix: { ids: [], seed: '', pending: false, request: 0, error: '' }, queueDragCleanups: [], queueUndo: null, recognition: null, recognitionEpoch: 0, recognitionAbort: null, selectedArtist: null, artistListScrollY: 0, playlistListScrollY: 0, artistTopics: new Map(), preview: null, previewContext: [], previewFollowsCurrent: false, actionView: null, queueRevision: 0, favorites: new Set(), onlyFavorites: false, onlyHidden: false, hiddenReturnFilters: null, visibilityJobs: new Map(), playlists: [], selectedPlaylist: null, searchRequest: 0, searchQuery: '', searchResults: [], searchRecents: [], searchFlight: null, musicIntent: 0, addJobs: new Map(),
+  libraryChild: null, history: { items: [], cursor: null, loaded: false, pending: false, request: 0, error: '' }, mix: newMix(), queueDragCleanups: [], queueUndo: null, recognition: null, recognitionEpoch: 0, recognitionAbort: null, selectedArtist: null, artistListScrollY: 0, playlistListScrollY: 0, artistTopics: new Map(), preview: null, previewContext: [], previewFollowsCurrent: false, actionView: null, queueRevision: 0, favorites: new Set(), onlyFavorites: false, onlyHidden: false, hiddenReturnFilters: null, visibilityJobs: new Map(), playlists: [], selectedPlaylist: null, searchRequest: 0, searchQuery: '', searchResults: [], searchRecents: [], searchFlight: null, musicIntent: 0, addJobs: new Map(),
 };
 
 function icon(name) {
@@ -988,7 +988,7 @@ async function initialize() {
     state.csrf = auth.csrf;
     const ownerChanged = state.userId !== null && state.userId !== String(auth.user.id);
     if (ownerChanged) {
-      state.addJobs.clear(); state.visibilityJobs.clear(); state.trackErrors.clear(); state.localResume = null; state.resume = null; state.libraryChild = null; state.history = { items: [], cursor: null, loaded: false, pending: false, request: 0, error: '' }; state.mix = { ids: [], seed: '', pending: false, request: 0, error: '' }; state.onlyHidden = false; state.hiddenReturnFilters = null; noteMusicSelection(); state.searchResults = []; state.searchQuery = ''; state.searchRequest++; $('discover-query').value = '';
+      state.addJobs.clear(); state.visibilityJobs.clear(); state.trackErrors.clear(); state.localResume = null; state.resume = null; state.libraryChild = null; state.history = { items: [], cursor: null, loaded: false, pending: false, request: 0, error: '' }; state.mix = newMix(); state.onlyHidden = false; state.hiddenReturnFilters = null; noteMusicSelection(); state.searchResults = []; state.searchQuery = ''; state.searchRequest++; $('discover-query').value = '';
       state.detachAudio?.(); state.audio?.pause(); state.audio?.remove(); state.audio = null; state.reporter = null; state.current = null; state.preview = null; state.previewFollowsCurrent = false;
       resetOwnerPresentation();
     }
@@ -1629,6 +1629,12 @@ function openLibraryChild(kind) {
   if (kind === 'mix') { renderMix(); if (!state.mix.ids.length) loadMix(); }
 }
 
+// A forgotten song stops being forgotten once it is played, so that list is always built again.
+function openMix(kind) {
+  if (state.mix.kind !== kind || kind === 'forgotten') state.mix = newMix(kind);
+  openLibraryChild('mix');
+}
+
 function historyDate(value) {
   const date = new Date(value); if (!Number.isFinite(date.getTime())) return 'Дата неизвестна';
   const today = new Date(), yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
@@ -1684,27 +1690,33 @@ async function loadHistory(reset = false) {
   finally { history.pending = false; if (state.userId === owner && state.sessionGeneration === generation && state.history === history) renderHistory(); }
 }
 
+function newMix(kind = 'mix') { return { kind, ids: [], seed: '', pending: false, request: 0, error: '' }; }
 function mixSeed() { return globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`; }
 
 function renderMix() {
+  const forgotten = state.mix.kind === 'forgotten';
+  $('mix-title').textContent = forgotten ? 'Давно не слушал' : 'Мой микс'; $('mix-play-label').textContent = forgotten ? 'Играть подборку' : 'Играть микс';
   const tracks = state.mix.ids.map(id => state.tracks.find(track => track.id === id && !track.hidden && track.supported !== false)).filter(Boolean);
   $('mix-list').replaceChildren(...tracks.map(track => trackRow(track, tracks, null, true)));
   $('mix-count').textContent = `${tracks.length} ${plural(tracks.length, ['песня', 'песни', 'песен'])}`;
-  $('mix-status').textContent = state.mix.error || (state.mix.pending ? 'Собираем микс…' : !tracks.length ? 'Добавь музыку в библиотеку — и здесь появится твой микс.' : 'Любимое и недавние находки из твоей библиотеки.');
+  const text = forgotten ? ['Собираем подборку…', state.tracks.length ? 'Таких песен сейчас нет.' : 'Добавь музыку в библиотеку, и здесь появится подборка.', 'Не звучали больше месяца или ни разу.']
+    : ['Собираем микс…', 'Добавь музыку в библиотеку, и здесь появится твой микс.', 'Любимое и недавние находки из твоей библиотеки.'];
+  $('mix-status').textContent = state.mix.error || text[state.mix.pending ? 0 : !tracks.length ? 1 : 2];
   $('mix-play').disabled = !tracks.length; $('mix-refresh').disabled = state.mix.pending;
 }
 
 async function loadMix(refresh = false) {
   const mix = state.mix; if (mix.pending) return;
+  const seedKey = `musica.${mix.kind}.v1.${state.userId}`;
   if (refresh || !mix.seed) {
-    try { mix.seed = !refresh && searchStorage()?.getItem(`musica.mix.v1.${state.userId}`) || mixSeed(); } catch { mix.seed = mixSeed(); }
+    try { mix.seed = !refresh && searchStorage()?.getItem(seedKey) || mixSeed(); } catch { mix.seed = mixSeed(); }
     if (typeof mix.seed !== 'string' || !mix.seed.length || mix.seed.length > 64) mix.seed = mixSeed();
-    try { searchStorage()?.setItem(`musica.mix.v1.${state.userId}`, mix.seed); } catch {}
+    try { searchStorage()?.setItem(seedKey, mix.seed); } catch {}
   }
   const owner = state.userId, generation = state.sessionGeneration, requestId = ++mix.request;
   mix.pending = true; mix.error = ''; renderMix();
   try {
-    const data = await request(`/api/mix?seed=${encodeURIComponent(mix.seed)}&limit=30`);
+    const data = await request(`/api/mix?seed=${encodeURIComponent(mix.seed)}&limit=30${mix.kind === 'forgotten' ? '&kind=forgotten' : ''}`);
     if (state.userId !== owner || state.sessionGeneration !== generation || state.mix !== mix || mix.request !== requestId) return;
     mix.ids = [...new Set(Array.isArray(data.track_ids) ? data.track_ids : [])].filter(id => state.tracks.some(track => track.id === id && !track.hidden && track.supported !== false));
   } catch (error) { if (state.userId === owner && state.sessionGeneration === generation && state.mix === mix) mix.error = error.message; }
@@ -2165,7 +2177,8 @@ $('track-list').addEventListener('click', event => {
   const row = state.selection && event.target.closest('.track-row'); if (!row) return;
   event.preventDefault(); event.stopPropagation(); toggleSelected(row.dataset.trackId);
 }, true);
-$('open-mix').addEventListener('click', () => openLibraryChild('mix'));
+$('open-mix').addEventListener('click', () => openMix('mix'));
+$('open-forgotten').addEventListener('click', () => openMix('forgotten'));
 $('history-back').addEventListener('click', goBack);
 $('open-stats').addEventListener('click', () => openLibraryChild('stats'));
 $('stats-back').addEventListener('click', goBack);

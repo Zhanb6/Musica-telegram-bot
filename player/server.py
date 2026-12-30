@@ -200,8 +200,12 @@ async def listening_history(request):
 
 
 async def mix(request):
+    kind = request.query.get("kind", "mix")
+    if kind not in {"mix", "forgotten"}:
+        raise PlayerError(400, "invalid_mix", "Некорректные параметры подборки.")
     result = await asyncio.to_thread(request.app[STATE]["store"].mix, request[SESSION]["user_id"],
-                                     seed=request.query.get("seed"), limit=query_limit(request, 30), tracks=await available_tracks(request))
+                                     seed=request.query.get("seed"), limit=query_limit(request, 30), tracks=await available_tracks(request),
+                                     forgotten=kind == "forgotten")
     return web.json_response(result)
 
 

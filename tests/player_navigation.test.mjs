@@ -102,6 +102,22 @@ test('Statistics opens from History and Back returns through History to the libr
   context.goBack(); assert.deepEqual(visible(), ['library']); assert.equal(context.canGoBack(), false);
 });
 
+test('My mix and the forgotten songs load separately, and the forgotten list is rebuilt on every opening', async () => {
+  const state = { tab: 'library', userId: '1', sessionGeneration: 1, libraryChild: null, selectedArtist: null, selectedPlaylist: null, onlyHidden: false, tracks: [{ id: 'a' }, { id: 'b' }] };
+  const { context, $ } = appContext(state), paths = [], answers = [], stored = new Map();
+  Object.assign(context, { searchStorage: () => ({ getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value) }), trackRow: track => track, plural: (_n, forms) => forms[0],
+    request: path => { paths.push(path); return new Promise(resolve => answers.push(ids => resolve({ track_ids: ids }))); } });
+  $('mix-list').replaceChildren = function (...rows) { this.rows = rows.map(track => track.id).join(''); };
+  vm.runInContext(source.slice(source.indexOf('function openLibraryChild('), source.indexOf('\nfunction historyDate(')) + source.slice(source.indexOf('function newMix('), source.indexOf('\nfunction cancelRecognition(')), context);
+  state.mix = context.newMix(); const settle = () => new Promise(resolve => setImmediate(resolve));
+  context.openMix('mix'); context.openMix('forgotten'); answers[1](['b']); answers[0](['a']); await settle();
+  assert.equal($('mix-list').rows, 'b'); assert.equal($('mix-title').textContent, 'Давно не слушал'); assert.equal($('mix-view').hidden, false);
+  assert.doesNotMatch(paths[0], /kind=/); assert.match(paths[1], /kind=forgotten/); assert.equal(stored.size, 2);
+  context.openMix('forgotten'); assert.equal(paths.length, 3); assert.equal(paths[2], paths[1]); answers[2]([]); await settle();
+  assert.equal($('mix-play').disabled, true); assert.equal($('mix-status').textContent, 'Таких песен сейчас нет.');
+  context.openMix('mix'); answers[3](['a']); await settle(); context.openMix('mix'); assert.equal(paths.length, 4); assert.equal($('mix-title').textContent, 'Мой микс');
+});
+
 test('tape reels exchange area with playback time and stay within bounds', () => {
   const nodes = Object.fromEntries(['full-seek', 'reel-left', 'reel-right'].map(id => [id, { setAttribute(_name, value) { this.r = Number(value); } }]));
   const context = vm.createContext({ $: id => nodes[id] });

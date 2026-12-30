@@ -20,6 +20,7 @@ PREFERENCE_LIMIT = 2000  # The same as in static/preferences.mjs.
 LYRICS_RETRY_SECONDS = 7 * 86400  # A song without lyrics may get them later.
 # Kazakhstan has one fixed offset; listening days follow it.
 LOCAL_TZ = timezone(timedelta(hours=5))
+FORGOTTEN_DAYS = 30
 
 
 class PlayerError(Exception):
@@ -571,20 +572,29 @@ class Store:
         next_cursor = base64.urlsafe_b64encode(json.dumps([last["started"], last["id"]]).encode()).decode().rstrip("=") if last else None
         return {"items": items, "next_cursor": next_cursor, "timezone": "UTC"}
 
-    def mix(self, user_id: int, *, seed=None, limit=30, tracks=None):
+    def mix(self, user_id: int, *, seed=None, limit=30, tracks=None, forgotten=False):
         if type(limit) is not int or not 1 <= limit <= 100 or seed is not None and (not isinstance(seed, str) or not 1 <= len(seed) <= 64):
             raise PlayerError(400, "invalid_mix", "Некорректные параметры подборки.")
         seed = seed if seed is not None else datetime.fromtimestamp(self.clock(), timezone.utc).date().isoformat()
         tracks = self.tracks(user_id) if tracks is None else tracks
+        shown = {track["id"]: track.get("duplicate_of") or track["id"] for track in tracks}
         tracks = [track for track in tracks if not track.get("hidden") and track.get("supported") is not False
                   and not track.get("compilation") and not track.get("duplicate_of")]
         with closing(self.connect()) as db:
             seconds = dict(db.execute("SELECT track_id,SUM(seconds) FROM player_daily WHERE user_id=? GROUP BY track_id", (user_id,)).fetchall())
+            played = {}
+            for track_id, day in db.execute("SELECT track_id,MAX(day) FROM player_daily WHERE user_id=? AND seconds>0 GROUP BY track_id", (user_id,)):
+                key = shown.get(track_id, track_id)
+                played[key] = max(day, played.get(key, day))
+        if forgotten:
+            # Songs that were never played qualify too.
+            since = (datetime.fromtimestamp(self.clock(), LOCAL_TZ).date() - timedelta(days=FORGOTTEN_DAYS)).isoformat()
+            tracks = [track for track in tracks if played.get(track["id"], "") < since]
         def priority(track):
-            weight = 1 + 3 * bool(track.get("favorite")) + .75 * math.log1p(max(0, seconds.get(track["id"], 0)) / 60)
+            weight = 1 if forgotten else 1 + 3 * bool(track.get("favorite")) + .75 * math.log1p(max(0, seconds.get(track["id"], 0)) / 60)
             try:
                 age = max(0, self.clock() - datetime.fromisoformat(track["added_at"]).timestamp()) / 86400
-                weight += 1 / (1 + age / 14)
+                weight += min(age, 180) / FORGOTTEN_DAYS if forgotten else 1 / (1 + age / 14)
             except (ValueError, TypeError, KeyError):
                 pass
             random = (int.from_bytes(hashlib.sha256(f"{user_id}:{seed}:{track['id']}".encode()).digest()[:8], "big") + 1) / (2**64 + 1)
@@ -600,7 +610,7 @@ class Store:
                 else:
                     remaining.append(track)
             ranked = remaining
-        return {"track_ids": result, "seed": seed, "generated_at": self._timestamp(self.clock()), "reason": "favorites/listening/recency"}
+        return {"track_ids": result, "seed": seed, "generated_at": self._timestamp(self.clock()), "reason": "forgotten" if forgotten else "favorites/listening/recency"}
 
     def stats(self, user_id: int, period: str):
         if period not in {"7d", "30d", "all"}:

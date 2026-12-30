@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 import aiohttp
@@ -256,6 +257,24 @@ class PlayerStateStoreTests(unittest.TestCase):
             with self.subTest(params=params), self.assertRaises(PlayerError):
                 self.store.mix(42, **params)
 
+    def test_forgotten_mix_skips_songs_played_within_a_month(self):
+        now = datetime(2026, 12, 30, 12, tzinfo=timezone.utc).timestamp(); self.store.clock = lambda: now
+        def track(identity, **extra):
+            return {"id": identity, "artist": identity, "title": identity, "added_at": "2026-12-01T00:00:00+00:00", **extra}
+        tracks = [track("never"), track("old"), track("edge"), track("recent"), track("shown"), track("copy", duplicate_of="shown"), track("hidden", hidden=True)]
+        with closing(self.store.connect()) as db, db:
+            for identity, day, seconds in (("old", "2026-10-01", 50), ("old", "2026-11-29", 50), ("edge", "2026-11-30", 50), ("recent", "2026-10-01", 50),
+                                           ("recent", "2026-12-29", 5), ("copy", "2026-12-29", 50)):
+                db.execute("INSERT INTO player_daily VALUES (42,?,'A','T',?,?,0)", (identity, day, seconds))
+            db.execute("INSERT INTO player_daily VALUES (99,'never','A','T','2026-12-29',50,0)")
+        mix = lambda **options: self.store.mix(42, tracks=tracks, forgotten=True, **options)["track_ids"]
+        self.assertEqual(set(mix(seed="same")), {"never", "old"})
+        self.assertEqual(mix(seed="same"), mix(seed="same"))
+        tracks[0]["added_at"] = "2026-01-01T00:00:00+00:00"
+        first = [mix(seed=str(seed), limit=1)[0] for seed in range(100)]
+        self.assertGreater(first.count("never"), first.count("old"))
+        self.assertIn("recent", self.store.mix(42, seed="same", tracks=tracks)["track_ids"])
+
 
 class FakeRecognition:
     def __init__(self):
@@ -324,7 +343,7 @@ class PlayerStateApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.post(path, json={}, headers={"Origin": fixtures.ORIGIN})).status, 401)
             self.assertEqual((await self.client.post(path, json={}, headers={**self.headers, "Origin": "https://other.test"})).status, 403)
             self.assertEqual((await self.client.post(path, json={}, headers={**self.headers, "X-CSRF-Token": "bad"})).status, 403)
-        for path in ("/api/history?limit=0", "/api/history?limit=51", "/api/history?before=bad", "/api/mix?limit=101", "/api/mix?limit=1.5", "/api/mix?seed=" + "x" * 65):
+        for path in ("/api/history?limit=0", "/api/history?limit=51", "/api/history?before=bad", "/api/mix?limit=101", "/api/mix?kind=bad", "/api/mix?limit=1.5", "/api/mix?seed=" + "x" * 65):
             self.assertEqual((await self.client.get(path, headers=self.headers)).status, 400)
         invalid = preferences(queue=["video000075"])
         self.assertEqual((await self.client.post("/api/player-state", json={"revision": 0, "preferences": invalid}, headers=self.headers)).status, 400)
